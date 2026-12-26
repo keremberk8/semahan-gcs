@@ -5,6 +5,17 @@ Every problem hit and how it was solved, newest first.
 Format:
 
 ```
+## YYYY-MM-DD — Title
+**Problem:** what broke or blocked progress
+**Solution:** what fixed it, and why it worked
+```
+
+---
+
+## 2026-12-26 — Competition server address without `http://` sent nothing
+**Problem:** An address typed as `10.0.0.10:8080` was saved as is, and every send failed with `unknown url type`.
+**Solution:** `CompetitionManager.configure` adds `http://` when the address has no scheme.
+
 ## 2026-12-26 — USB-OTG mode change sent plane mode numbers to copters
 **Problem:** Found by code review. The direct USB path always used the ArduPlane table. Copter numbers differ: plane `RTL` (11) is copter `DRIFT`.
 **Solution:** `ardupilotModeNumber()` picks the table by vehicle type and sends nothing for an unknown vehicle or a non-ArduPilot autopilot. Also fixed: USB `STATUSTEXT` messages were listed oldest first.
@@ -12,13 +23,6 @@ Format:
 ## 2026-12-26 — Competition telemetry was never sent
 **Problem:** The server URL could be saved and enabled, but nothing called `send_telemetry`. It also needed `httpx`, which is not in `requirements.txt`.
 **Solution:** A 1 Hz task in `app.py` sends while the link is up and the position is known, using `urllib`. Server login and reading rivals from the server are still not implemented.
-
-## YYYY-MM-DD — Title
-**Problem:** what broke or blocked progress
-**Solution:** what fixed it, and why it worked
-```
-
----
 
 ## 2026-12-26 — Vehicle commands could report the wrong result or run late
 **Problem:** Found by code review. (1) `_wait_command_ack` accepted a `DO_SET_MODE` ack for *any* command, so a late mode ack could report ARM or a servo drop as successful. (2) A command that timed out in `enqueue` stayed queued, so an ARM reported as failed could still execute later. (3) PX4 mode changes and RTL failed: `mode_mapping()` returns `(base, main, sub)` tuples for PX4, but the code passed the tuple as a single integer mode.

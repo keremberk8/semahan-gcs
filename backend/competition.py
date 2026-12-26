@@ -68,7 +68,9 @@ class CompetitionManager:
     ) -> dict[str, Any]:
         with self._lock:
             if server_url is not None:
-                self._server_url = server_url.strip()
+                url = server_url.strip()
+                # "10.0.0.10:8080" şeklinde yazılan adres de çalışsın
+                self._server_url = url if not url or "://" in url else f"http://{url}"
             if team_number is not None:
                 self._team_number = int(team_number)
             if enabled is not None:

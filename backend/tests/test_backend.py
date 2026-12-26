@@ -786,3 +786,12 @@ def test_competition_telemetry_reaches_the_server_only_with_a_live_position(monk
         app_module.competition.configure(server_url="", team_number=1, enabled=False)
         server.shutdown()
         server.server_close()
+
+
+def test_competition_address_without_scheme_gets_http():
+    from competition import CompetitionManager
+
+    manager = CompetitionManager()
+    assert manager.configure(server_url=" 10.0.0.10:8080 ")["server_url"] == "http://10.0.0.10:8080"
+    assert manager.configure(server_url="https://yarisma.local")["server_url"] == "https://yarisma.local"
+    assert manager.configure(server_url="")["server_url"] == ""
