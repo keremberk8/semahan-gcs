@@ -234,15 +234,18 @@ def test_end_to_end_simulator_and_api():
     old_conn = app_module.bridge._connection_str
     try:
         app_module.bridge.start()
-        app_module.bridge.request_connect(f"udpin:127.0.0.1:{port}", 57600)
+        target_conn = f"udpin:127.0.0.1:{port}"
+        app_module.bridge.request_connect(target_conn, 57600)
 
-        # Heartbeat bekle
+        # Yeni bağlantıya geçişi ve heartbeat'i bekle
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
-            if app_module.bridge.get_connection_status()["link_ok"]:
+            st = app_module.bridge.get_connection_status()
+            if st["connection_str"] == target_conn and st["link_ok"]:
                 break
-            time.sleep(0.1)
-        assert app_module.bridge.get_connection_status()["link_ok"] is True
+            time.sleep(0.05)
+        st = app_module.bridge.get_connection_status()
+        assert st["connection_str"] == target_conn and st["link_ok"] is True
 
         client = TestClient(app_module.app)
         assert client.get("/health").json()["ok"] is True
@@ -470,14 +473,17 @@ def test_params_and_fence_roundtrip_with_mock_simulator():
     app_module._set_team_pin("")
     try:
         app_module.bridge.start()
-        app_module.bridge.request_connect(f"udpin:127.0.0.1:{port}", 57600)
+        target_conn = f"udpin:127.0.0.1:{port}"
+        app_module.bridge.request_connect(target_conn, 57600)
 
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
-            if app_module.bridge.get_connection_status()["link_ok"]:
+            st = app_module.bridge.get_connection_status()
+            if st["connection_str"] == target_conn and st["link_ok"]:
                 break
-            time.sleep(0.1)
-        assert app_module.bridge.get_connection_status()["link_ok"] is True
+            time.sleep(0.05)
+        st = app_module.bridge.get_connection_status()
+        assert st["connection_str"] == target_conn and st["link_ok"] is True
 
         client = TestClient(app_module.app)
 
