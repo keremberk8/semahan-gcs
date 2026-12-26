@@ -3,16 +3,13 @@
 from __future__ import annotations
 
 import collections
+import json
 import math
 import threading
 import time
+import urllib.request
 from datetime import datetime, timezone
 from typing import Any
-
-try:
-    import httpx
-except ImportError:  # pragma: no cover - optional dependency fallback
-    httpx = None
 
 GOLBASI_LAT = 39.7825
 GOLBASI_LON = 32.8012
@@ -141,18 +138,13 @@ class CompetitionManager:
         return rivals
 
     def send_telemetry(self, frame: dict[str, Any]) -> bool:
-        """Opsiyonel httpx telemetri gönderim yardımcısı (ağ hatalarını güvenle yakalar)."""
+        """Bir telemetri paketini yarışma sunucusuna gönderir; ağ hatasını durum bilgisine yazar."""
         with self._lock:
             enabled = self._enabled
             server_url = self._server_url
             team_number = self._team_number
 
         if not enabled or not server_url:
-            return False
-
-        if httpx is None:
-            with self._lock:
-                self._last_error = "httpx paketi yüklü değil."
             return False
 
         now = datetime.now(timezone.utc)
@@ -181,8 +173,15 @@ class CompetitionManager:
         }
         url = f"{server_url.rstrip('/')}/api/telemetri_gonder"
         try:
-            resp = httpx.post(url, json=payload, timeout=2.0)
-            resp.raise_for_status()
+            request = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            # HTTP hata kodları (4xx/5xx) burada istisna olarak gelir
+            with urllib.request.urlopen(request, timeout=2.0):
+                pass
             with self._lock:
                 self._last_error = None
                 self._last_sent_iso = _utc_now_iso()

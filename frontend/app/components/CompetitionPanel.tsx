@@ -176,7 +176,7 @@ export default function CompetitionPanel({
         );
       }
       setQrInput("");
-      setFeedback({ tone: "ok", text: `Kamikaze QR gönderildi: ${text}` });
+      setFeedback({ tone: "ok", text: `Kamikaze QR kaydedildi: ${text}` });
       onRefreshStatus();
     } catch (err) {
       setFeedback({

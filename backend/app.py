@@ -45,6 +45,7 @@ DEFAULT_CONN = os.environ.get("MAVLINK_CONN", "udpin:0.0.0.0:14550")
 DEFAULT_BAUD = int(os.environ.get("MAVLINK_BAUD", "57600"))
 HEARTBEAT_TIMEOUT_S = 3.0
 RECORD_INTERVAL_S = 0.2
+COMPETITION_SEND_INTERVAL_S = 1.0
 _RECORDING_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.jsonl$")
 
 
@@ -578,12 +579,29 @@ async def recorder() -> None:
             handle.close()
 
 
+async def send_competition_telemetry_once() -> bool:
+    """Canlı ve konumu belli bir araç varsa yarışma sunucusuna tek paket yollar."""
+    snap = bridge.get_snapshot()
+    # Bağlantı koptuysa veya GPS yoksa eski / 0,0 konumu gerçekmiş gibi gönderme
+    if not snap.get("link_ok") or not (snap.get("lat_deg") or snap.get("lon_deg")):
+        return False
+    return await asyncio.to_thread(competition.send_telemetry, snap)
+
+
+async def competition_sender() -> None:
+    while True:
+        await send_competition_telemetry_once()
+        await asyncio.sleep(COMPETITION_SEND_INTERVAL_S)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     bridge.start()
     task = asyncio.create_task(recorder())
+    sender = asyncio.create_task(competition_sender())
     yield
     task.cancel()
+    sender.cancel()
     bridge.stop()
 
 

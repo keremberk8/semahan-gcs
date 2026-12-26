@@ -1,3 +1,5 @@
+import asyncio
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import math
 import os
@@ -596,7 +598,7 @@ def test_competition_demo_rivals_and_events():
         assert cfg.json()["team_number"] == 7
         assert cfg.json()["enabled"] is True
 
-        # Network error captured cleanly in optional httpx helper
+        # Network error captured cleanly by the sender
         sent_ok = app_module.competition.send_telemetry({"lat_deg": 39.7825, "lon_deg": 32.8012, "alt_m": 95.0})
         assert sent_ok is False
         assert app_module.competition.get_status()["last_error"] is not None
@@ -746,3 +748,41 @@ def test_timed_out_job_never_runs_and_companion_heartbeat_is_ignored(monkeypatch
     finally:
         release.set()
         bridge.stop()
+
+
+def test_competition_telemetry_reaches_the_server_only_with_a_live_position(monkeypatch):
+    received: list[tuple[str, dict]] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            received.append((self.path, json.loads(body)))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    snap = {"link_ok": False, "lat_deg": 39.7825, "lon_deg": 32.8012, "alt_m": 95.0}
+    monkeypatch.setattr(app_module.bridge, "get_snapshot", lambda: dict(snap))
+    app_module.competition.configure(
+        server_url=f"http://127.0.0.1:{server.server_port}", team_number=7, enabled=True
+    )
+    try:
+        assert asyncio.run(app_module.send_competition_telemetry_once()) is False
+        snap.update(link_ok=True, lat_deg=0.0, lon_deg=0.0)
+        assert asyncio.run(app_module.send_competition_telemetry_once()) is False
+        assert received == []
+
+        snap.update(lat_deg=39.7825, lon_deg=32.8012)
+        assert asyncio.run(app_module.send_competition_telemetry_once()) is True
+        path, payload = received[0]
+        assert path == "/api/telemetri_gonder"
+        assert payload["takim_numarasi"] == 7
+        assert payload["iha_enlem"] == 39.7825
+    finally:
+        app_module.competition.configure(server_url="", team_number=1, enabled=False)
+        server.shutdown()
+        server.server_close()

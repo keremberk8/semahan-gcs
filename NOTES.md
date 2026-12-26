@@ -5,6 +5,14 @@ Every problem hit and how it was solved, newest first.
 Format:
 
 ```
+## 2026-12-26 — USB-OTG mode change sent plane mode numbers to copters
+**Problem:** Found by code review. The direct USB path always used the ArduPlane table. Copter numbers differ: plane `RTL` (11) is copter `DRIFT`.
+**Solution:** `ardupilotModeNumber()` picks the table by vehicle type and sends nothing for an unknown vehicle or a non-ArduPilot autopilot. Also fixed: USB `STATUSTEXT` messages were listed oldest first.
+
+## 2026-12-26 — Competition telemetry was never sent
+**Problem:** The server URL could be saved and enabled, but nothing called `send_telemetry`. It also needed `httpx`, which is not in `requirements.txt`.
+**Solution:** A 1 Hz task in `app.py` sends while the link is up and the position is known, using `urllib`. Server login and reading rivals from the server are still not implemented.
+
 ## YYYY-MM-DD — Title
 **Problem:** what broke or blocked progress
 **Solution:** what fixed it, and why it worked

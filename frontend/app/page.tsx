@@ -33,7 +33,7 @@ import {
 import { checkHssZones, haversineDistanceM, offsetToLatLon } from "./lib/geo";
 import {
   addUsbDataListener,
-  ARDUPILOT_PLANE_MODES,
+  ardupilotModeNumber,
   connectUsb,
   disconnectUsb,
   encodeCommandLong,
@@ -537,9 +537,9 @@ export default function Home() {
           }
           if (pkt.statusMessage) {
             usbStatusMsgsRef.current = [
-              pkt.statusMessage,
               ...usbStatusMsgsRef.current,
-            ].slice(0, 50);
+              pkt.statusMessage,
+            ].slice(-50);
             setStatusMessages(usbStatusMsgsRef.current);
           }
         }
@@ -933,9 +933,15 @@ export default function Home() {
           }
           if (endpoint === "/command/mode") {
             const modeName = String(body?.mode ?? "").toUpperCase();
-            const customMode = ARDUPILOT_PLANE_MODES[modeName];
+            const customMode = ardupilotModeNumber(
+              modeName,
+              usbFrameRef.current.vehicle_type,
+              usbFrameRef.current.autopilot
+            );
             if (customMode === undefined) {
-              throw new Error(`USB-OTG ArduPlane mod haritasında '${modeName}' yok.`);
+              throw new Error(
+                `'${modeName}' modu bu araç için USB-OTG üzerinden gönderilemiyor.`
+              );
             }
             await writeUsb(encodeSetMode(sys, customMode));
             setCommandFeedback({

@@ -75,6 +75,29 @@ const ARDUPILOT_COPTER_MODES_REV: Record<number, string> = {
   29: "RATE_ACRO",
 };
 
+/**
+ * Mode number to send for a mode name. Plane and copter firmware number their
+ * modes differently (plane RTL is 11, which a copter reads as DRIFT), so an
+ * unknown vehicle or autopilot gets no number at all.
+ */
+export function ardupilotModeNumber(
+  modeName: string,
+  vehicleType: string | undefined,
+  autopilot: string | undefined
+): number | undefined {
+  if (!autopilot?.startsWith("ArduPilot")) return undefined;
+  if (vehicleType === "Döner Kanat") {
+    const hit = Object.entries(ARDUPILOT_COPTER_MODES_REV).find(
+      ([, name]) => name === modeName
+    );
+    return hit ? Number(hit[0]) : undefined;
+  }
+  if (vehicleType === "Sabit Kanat" || vehicleType === "VTOL") {
+    return ARDUPILOT_PLANE_MODES[modeName];
+  }
+  return undefined;
+}
+
 const GPS_FIX_LABELS: Record<number, string> = {
   0: "GPS YOK",
   1: "FIX YOK",
