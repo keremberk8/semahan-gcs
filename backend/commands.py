@@ -21,7 +21,8 @@ def _wait_command_ack(conn, expected_cmd: int | None = None, timeout_s: float = 
         ack = conn.recv_match(type="COMMAND_ACK", blocking=True, timeout=timeout_s)
         if ack is None:
             raise RuntimeError("Araçtan komut onayı (COMMAND_ACK) alınamadı.")
-        if expected_cmd is not None and ack.command not in (expected_cmd, mavutil.mavlink.MAV_CMD_DO_SET_MODE):
+        # Geciken başka bir onay (ör. mod değişikliği) bu komutun sonucu sayılmamalı
+        if expected_cmd is not None and ack.command != expected_cmd:
             continue
         result = int(ack.result)
         label = _RESULT_LABELS.get(result, f"MAV_RESULT_{result}")
@@ -63,7 +64,11 @@ def set_mode(conn, mode_name: str, timeout_s: float = 4.0) -> dict:
         raise RuntimeError(f"'{target}' modu desteklenmiyor. Geçerli modlar: {supported}")
 
     mode_id = normalized[target]
-    conn.set_mode(mode_id)
+    if isinstance(mode_id, tuple):
+        # PX4 mod haritası (base_mode, main_mode, sub_mode) üçlüsü döndürür
+        conn.set_mode_px4(*mode_id)
+    else:
+        conn.set_mode(mode_id)
     res = _wait_command_ack(conn, mavutil.mavlink.MAV_CMD_DO_SET_MODE, timeout_s)
     res["mode"] = target
     res["message"] = f"Uçuş modu {target} olarak değiştirildi."

@@ -12,6 +12,18 @@ Format:
 
 ---
 
+## 2026-12-26 — Vehicle commands could report the wrong result or run late
+**Problem:** Found by code review. (1) `_wait_command_ack` accepted a `DO_SET_MODE` ack for *any* command, so a late mode ack could report ARM or a servo drop as successful. (2) A command that timed out in `enqueue` stayed queued, so an ARM reported as failed could still execute later. (3) PX4 mode changes and RTL failed: `mode_mapping()` returns `(base, main, sub)` tuples for PX4, but the code passed the tuple as a single integer mode.
+**Solution:** Only the ack of the command that was sent counts; timed-out jobs are flagged `cancelled` and skipped by the reader thread; tuples go through `set_mode_px4`. A job already running when the timeout hits cannot be recalled.
+
+## 2026-12-26 — Gimbal/companion heartbeats could replace the autopilot
+**Problem:** Only GCS heartbeats were skipped. A gimbal or companion computer heartbeat (`autopilot = MAV_AUTOPILOT_INVALID`) overwrote `target_component`, flight mode and armed state.
+**Solution:** Skip heartbeats with `MAV_AUTOPILOT_INVALID` in `backend/app.py` and `frontend/app/lib/mavlinkWeb.ts`.
+
+## 2026-12-26 — Unknown mission commands became waypoints at 0,0
+**Problem:** Mission download and `.waypoints` import mapped any unsupported command (e.g. `DO_CHANGE_SPEED`) to `WAYPOINT`, usually at latitude/longitude 0,0. Uploading that mission again would send the aircraft there.
+**Solution:** Both paths now refuse the mission with an error naming the item and command id. Missions using such commands can no longer be opened here until the command is supported.
+
 ## 2026-08-20 — Capture region kept "not fitting": high-DPI display, not bad framing
 **Problem:** No ScreenToGif region would contain the whole dashboard at a readable size. The display reports 1152×720 CSS pixels at devicePixelRatio 3.125 (2.5 base scaling × 125% page zoom), so the dashboard spans ~2880 *physical* pixels. A 1502 px capture region was cropping to roughly half the layout, not shrinking it. Shrinking the browser window instead made the layout ugly, because the fixed 360 px sidebar then ate ~39% of the width.
 **Solution:** Two independent fixes. Page zoom to 75% gives the layout ~1535 CSS px so the whole sidebar fits without scrolling (the sidebar drops to 23% of the width). Then capture the full window at its native ~2880 px and **downscale the GIF to ~1500 px wide in ScreenToGif's editor before saving** — downscaling a high-DPI capture supersamples, so text comes out sharper than a native 1500 px capture. Note the Claude-in-Chrome extension's screenshots do not account for page zoom: at 75% they arrive with a black border and the click coordinate space no longer matches, so browser automation is unreliable unless zoom is 100%.

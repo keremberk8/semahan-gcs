@@ -199,7 +199,13 @@ export function parseQgcWpl110(text: string): PlannedWaypoint[] {
     const seq = Number(cols[0]);
     if (seq === 0) continue; // home atla
     const cmdId = Number(cols[3]);
-    const wpType = CMD_ID_TO_WP[cmdId] ?? "WAYPOINT";
+    const wpType = CMD_ID_TO_WP[cmdId];
+    // Falling back to WAYPOINT would turn coordinate-less commands into a 0,0 waypoint
+    if (!wpType) {
+      throw new Error(
+        `Görev dosyası desteklenmeyen bir komut içeriyor (sıra ${seq}, MAV_CMD ${cmdId}).`
+      );
+    }
     const p1 = Number(cols[4]) || 0;
     const p2 = Number(cols[5]) || 0;
     const p3 = Number(cols[6]) || 0;

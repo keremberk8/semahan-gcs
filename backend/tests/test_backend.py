@@ -646,3 +646,103 @@ def test_competition_demo_rivals_and_events():
         app_module.competition.configure(server_url="", team_number=1, enabled=False)
 
 
+class _AckConn:
+    """Sıradaki COMMAND_ACK'leri döndüren ve PX4 mod çağrısını kaydeden sahte bağlantı."""
+
+    target_system = 1
+    target_component = 1
+
+    def __init__(self, acks, modes=None):
+        self.acks = list(acks)
+        self.modes = modes or {}
+        self.px4_calls = []
+        self.mav = SimpleNamespace(command_long_send=lambda *args: None)
+
+    def recv_match(self, **_kwargs):
+        return self.acks.pop(0) if self.acks else None
+
+    def mode_mapping(self):
+        return self.modes
+
+    def set_mode_px4(self, *args):
+        self.px4_calls.append(args)
+
+
+def _ack(command, result=mavutil.mavlink.MAV_RESULT_ACCEPTED):
+    return SimpleNamespace(command=command, result=result)
+
+
+def test_late_mode_ack_is_not_taken_as_arm_success():
+    mode_ack = _ack(mavutil.mavlink.MAV_CMD_DO_SET_MODE)
+    arm_denied = _ack(mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, mavutil.mavlink.MAV_RESULT_DENIED)
+    with pytest.raises(RuntimeError, match="Reddedildi"):
+        commands.set_arm(_AckConn([mode_ack, arm_denied]), True)
+    with pytest.raises(RuntimeError, match="alınamadı"):
+        commands.set_servo(_AckConn([mode_ack]), 9, 1900)
+
+
+def test_px4_mode_tuple_is_unpacked():
+    conn = _AckConn([_ack(mavutil.mavlink.MAV_CMD_DO_SET_MODE)], dict(mavutil.px4_map))
+    commands.set_mode(conn, "RTL")
+    assert conn.px4_calls == [mavutil.px4_map["RTL"]]
+
+
+def test_unknown_mission_command_is_rejected():
+    msg = SimpleNamespace(
+        get_type=lambda: "MISSION_ITEM_INT", seq=3, command=mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,
+        x=0, y=0, z=0.0, param1=0.0, param2=20.0, param3=0.0, param4=0.0,
+    )
+    with pytest.raises(RuntimeError, match="MAV_CMD 178"):
+        mission._parse_mission_item(msg)
+
+
+def test_timed_out_job_never_runs_and_companion_heartbeat_is_ignored(monkeypatch):
+    def heartbeat(mav_type, autopilot, comp):
+        return SimpleNamespace(
+            get_type=lambda: "HEARTBEAT", type=mav_type, autopilot=autopilot, base_mode=0, custom_mode=10,
+            get_srcSystem=lambda: 1, get_srcComponent=lambda: comp,
+        )
+
+    started, release = threading.Event(), threading.Event()
+    inbox = [
+        heartbeat(mavutil.mavlink.MAV_TYPE_FIXED_WING, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 1),
+        heartbeat(mavutil.mavlink.MAV_TYPE_GIMBAL, mavutil.mavlink.MAV_AUTOPILOT_INVALID, 154),
+    ]
+
+    def recv_match(**_kwargs):
+        if inbox:
+            return inbox.pop(0)
+        time.sleep(0.01)
+        return None
+
+    conn = SimpleNamespace(
+        target_system=0, target_component=0, recv_match=recv_match, close=lambda: None,
+        mode_mapping=lambda: {"AUTO": 10},
+        mav=SimpleNamespace(heartbeat_send=lambda *a: None, request_data_stream_send=lambda *a: None),
+    )
+    bridge = app_module.MavlinkBridge("fake")
+    monkeypatch.setattr(bridge, "_open_connection", lambda *a, **k: conn)
+    ran = []
+    bridge.start()
+    try:
+        deadline = time.monotonic() + 3.0
+        while (inbox or not bridge.get_connection_status()["link_ok"]) and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        def slow(_conn, _meta):
+            started.set()
+            release.wait(3.0)
+
+        blocker = threading.Thread(target=lambda: bridge.enqueue(slow, 5.0))
+        blocker.start()
+        assert started.wait(2.0)
+        with pytest.raises(TimeoutError):
+            bridge.enqueue(lambda *_: ran.append("late"), 0.05)
+        release.set()
+        blocker.join(3.0)
+        assert bridge.enqueue(lambda *_: "ok", 3.0) == "ok"
+        assert ran == []
+        assert conn.target_component == 1
+    finally:
+        release.set()
+        bridge.stop()

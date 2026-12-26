@@ -77,7 +77,10 @@ def _build_params(wp: dict) -> tuple[int, int, float, float, float, float, int, 
 def _parse_mission_item(msg) -> dict:
     """MISSION_ITEM_INT veya MISSION_ITEM mesajını normalize waypoint'e çevirir."""
     cmd = int(msg.command)
-    wp_type = CMD_TO_WP_TYPE.get(cmd, "WAYPOINT")
+    wp_type = CMD_TO_WP_TYPE.get(cmd)
+    if wp_type is None:
+        # WAYPOINT varsaymak tehlikeli: koordinatsız komutlar 0,0 noktası olarak araca geri yüklenebilir
+        raise RuntimeError(f"Araçtaki görev desteklenmeyen bir komut içeriyor (sıra {int(msg.seq)}, MAV_CMD {cmd}).")
     is_int = msg.get_type() == "MISSION_ITEM_INT"
     scale = 1e7 if is_int else 1.0
 
@@ -194,7 +197,7 @@ def download(
         raise RuntimeError("Araçtan görev sayısı alınamadı (zaman aşımı).")
 
     total = int(count_msg.count)
-    raw_items: list[dict] = []
+    messages: list = []
 
     for seq in range(total):
         conn.mav.mission_request_int_send(
@@ -214,7 +217,7 @@ def download(
             msg = conn.recv_match(type=_ITEM_TYPES, blocking=True, timeout=timeout_s)
         if msg is None:
             raise RuntimeError(f"Görev öğesi okunamadı (seq={seq}).")
-        raw_items.append(_parse_mission_item(msg))
+        messages.append(msg)
 
     conn.mav.mission_ack_send(
         conn.target_system,
@@ -223,9 +226,10 @@ def download(
         mavutil.mavlink.MAV_MISSION_TYPE_MISSION,
     )
 
-    if autopilot != "PX4" and raw_items:
-        return raw_items[1:]
-    return raw_items
+    # ArduPilot'ta seq 0 ev konumudur
+    if autopilot != "PX4":
+        messages = messages[1:]
+    return [_parse_mission_item(m) for m in messages]
 
 
 def clear(conn, timeout_s: float = 5.0) -> None:

@@ -216,6 +216,7 @@ class BridgeJob:
         self.done = threading.Event()
         self.result: Any = None
         self.error: str | None = None
+        self.cancelled = False
 
 
 class MavlinkBridge:
@@ -266,6 +267,8 @@ class MavlinkBridge:
         job = BridgeJob(fn)
         self._job_queue.put(job)
         if not job.done.wait(timeout_s):
+            # Kullanıcıya hata döndükten sonra kuyruktaki komut (ör. ARM) gecikmeli çalışmasın
+            job.cancelled = True
             raise TimeoutError("Komut zaman aşımına uğradı — araç bağlı mı?")
         if job.error is not None:
             raise RuntimeError(job.error)
@@ -415,7 +418,9 @@ class MavlinkBridge:
             except queue.Empty:
                 pass
             else:
-                if self._last_heartbeat_mono is None:
+                if job.cancelled:
+                    job.error = "Komut zaman aşımı nedeniyle iptal edildi."
+                elif self._last_heartbeat_mono is None:
                     job.error = "Araçtan henüz HEARTBEAT alınmadı."
                 else:
                     meta = {
@@ -464,8 +469,11 @@ class MavlinkBridge:
 
             kind = msg.get_type()
             if kind == "HEARTBEAT":
-                # GCS veya gimbal gibi yardımcı heartbeat'leri atla
-                if msg.type == mavutil.mavlink.MAV_TYPE_GCS:
+                # GCS veya gimbal/companion gibi otopilot olmayan heartbeat'leri atla
+                if (
+                    msg.type == mavutil.mavlink.MAV_TYPE_GCS
+                    or msg.autopilot == mavutil.mavlink.MAV_AUTOPILOT_INVALID
+                ):
                     continue
                 src_sys = msg.get_srcSystem()
                 src_comp = msg.get_srcComponent()

@@ -307,7 +307,8 @@ export class MavlinkParser {
       const mavType = view.getUint8(4);
       const autopilot = view.getUint8(5);
       const baseMode = view.getUint8(6);
-      const isVehicleHeartbeat = mavType !== MAV_TYPE_GCS;
+      const isVehicleHeartbeat =
+        mavType !== MAV_TYPE_GCS && autopilot !== MAV_AUTOPILOT_INVALID;
       const autopilotLabel =
         autopilot === 3 ? "ArduPilot" : autopilot === 12 ? "PX4" : "Unknown";
       return {
