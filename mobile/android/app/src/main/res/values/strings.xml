@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">SEMAHAN YKS</string>
-    <string name="title_activity_main">SEMAHAN YKS</string>
-    <string name="package_name">tr.semahan.yks</string>
-    <string name="custom_url_scheme">tr.semahan.yks</string>
+    <string name="app_name">SEMAHAN GCS</string>
+    <string name="title_activity_main">SEMAHAN GCS</string>
+    <string name="package_name">tr.semahan.gcs</string>
+    <string name="custom_url_scheme">tr.semahan.gcs</string>
 </resources>

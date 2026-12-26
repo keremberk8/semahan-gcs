@@ -13,12 +13,12 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "SEMAHAN YKS — Yer Kontrol İstasyonu",
+  title: "SEMAHAN GCS — Yer Kontrol İstasyonu",
   description: "SEMAHAN İHA Takımı sabit kanat ve otonom görev Yer Kontrol İstasyonu",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
-    title: "SEMAHAN YKS",
+    title: "SEMAHAN GCS",
     statusBarStyle: "black-translucent",
   },
 };

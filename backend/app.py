@@ -484,7 +484,7 @@ def _parse_cors_origins() -> list[str]:
     ]
 
 
-app = FastAPI(title="SEMAHAN YKS API", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="SEMAHAN GCS API", version="2.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -506,7 +506,7 @@ async def _run_job(fn: Callable[[Any, dict], Any], timeout_s: float = 12.0) -> A
 
 @app.get("/health")
 async def health() -> dict:
-    return {"ok": True, "service": "semahan-yks-backend", "version": "2.0.0"}
+    return {"ok": True, "service": "semahan-gcs-backend", "version": "2.0.0"}
 
 
 @app.get("/connection/ports")

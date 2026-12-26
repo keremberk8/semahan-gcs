@@ -112,8 +112,8 @@ export default function ConnectionDialog({
     setFeedback({
       tone: "ok",
       text: saved
-        ? `YKS Backend adresi kaydedildi: ${saved}. Yeniden bağlanılıyor…`
-        : `Varsayılan YKS Backend adresi kullanılıyor: ${resolved}. Yeniden bağlanılıyor…`,
+        ? `GCS Backend adresi kaydedildi: ${saved}. Yeniden bağlanılıyor…`
+        : `Varsayılan GCS Backend adresi kullanılıyor: ${resolved}. Yeniden bağlanılıyor…`,
     });
     onBackendUrlUpdated();
   }
@@ -125,7 +125,7 @@ export default function ConnectionDialog({
     setActiveBackendUrl(resolved);
     setFeedback({
       tone: "ok",
-      text: `Varsayılan YKS Backend adresine dönüldü: ${resolved}.`,
+      text: `Varsayılan GCS Backend adresine dönüldü: ${resolved}.`,
     });
     onBackendUrlUpdated();
   }
@@ -229,7 +229,7 @@ export default function ConnectionDialog({
               htmlFor={backendInputId}
               className="text-xs font-semibold text-sky-300"
             >
-              YKS Backend Sunucu Adresi
+              GCS Backend Sunucu Adresi
             </label>
             {activeBackendUrl && (
               <span className="font-mono text-[10px] text-slate-400">

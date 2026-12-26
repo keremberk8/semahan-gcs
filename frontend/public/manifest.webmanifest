@@ -1,6 +1,6 @@
 {
-  "name": "SEMAHAN YKS — Yer Kontrol İstasyonu",
-  "short_name": "SEMAHAN YKS",
+  "name": "SEMAHAN GCS — Yer Kontrol İstasyonu",
+  "short_name": "SEMAHAN GCS",
   "description": "SEMAHAN İHA Takımı sabit kanat ve otonom görev Yer Kontrol İstasyonu",
   "start_url": "/",
   "display": "standalone",

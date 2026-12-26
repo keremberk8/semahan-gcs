@@ -1,8 +1,8 @@
 {
-  "name": "semahan-yks-mobile",
+  "name": "semahan-gcs-mobile",
   "version": "1.0.0",
   "private": true,
-  "description": "SEMAHAN YKS mobile wrapper (Android & iOS) using Capacitor",
+  "description": "SEMAHAN GCS mobile wrapper (Android & iOS) using Capacitor",
   "scripts": {
     "sync": "cap sync",
     "sync:android": "cap sync android",

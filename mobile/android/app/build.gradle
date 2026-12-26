@@ -1,10 +1,10 @@
 apply plugin: 'com.android.application'
 
 android {
-    namespace = "tr.semahan.yks"
+    namespace = "tr.semahan.gcs"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "tr.semahan.yks"
+        applicationId "tr.semahan.gcs"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1

@@ -400,8 +400,8 @@ function showAboutDialog() {
     : "Harici / Tekrar Oynatma modu";
   dialog.showMessageBox(mainWindow || undefined, {
     type: "info",
-    title: "Hakkında SEMAHAN YKS",
-    message: "SEMAHAN YKS — Yer Kontrol İstasyonu",
+    title: "Hakkında SEMAHAN GCS",
+    message: "SEMAHAN GCS — Yer Kontrol İstasyonu",
     detail: [
       `Sürüm: ${app.getVersion()}`,
       `Platform: ${process.platform} (${process.arch})`,
@@ -420,7 +420,7 @@ function buildAppMenu() {
     template.push({
       label: app.name,
       submenu: [
-        { label: "Hakkında SEMAHAN YKS", click: showAboutDialog },
+        { label: "Hakkında SEMAHAN GCS", click: showAboutDialog },
         { type: "separator" },
         { role: "hide", label: "Gizle" },
         { role: "hideOthers", label: "Diğerlerini Gizle" },
@@ -462,7 +462,7 @@ function buildAppMenu() {
       label: "Yardım",
       submenu: [
         {
-          label: "Hakkında SEMAHAN YKS",
+          label: "Hakkında SEMAHAN GCS",
           click: showAboutDialog,
         },
       ],
@@ -493,7 +493,7 @@ async function createMainWindow() {
     minWidth: 1024,
     minHeight: 680,
     backgroundColor: WINDOW_BG,
-    title: "SEMAHAN YKS — Yer Kontrol İstasyonu",
+    title: "SEMAHAN GCS — Yer Kontrol İstasyonu",
     icon: getIconPath(),
     show: false,
     webPreferences: {
@@ -541,7 +541,7 @@ app
     const webRoot = getWebRoot();
     if (!fs.existsSync(path.join(webRoot, "index.html"))) {
       dialog.showErrorBox(
-        "SEMAHAN YKS",
+        "SEMAHAN GCS",
         `Web arayüzü dosyaları bulunamadı:\n${webRoot}\n\nLütfen önce frontend derlemesini çalıştırın.`
       );
       app.quit();
@@ -552,7 +552,7 @@ app
       await startStaticServer(webRoot);
     } catch (err) {
       dialog.showErrorBox(
-        "SEMAHAN YKS",
+        "SEMAHAN GCS",
         `Yerel arayüz sunucusu başlatılamadı:\n${err.message}`
       );
       app.quit();
@@ -569,7 +569,7 @@ app
       if (BrowserWindow.getAllWindows().length === 0 && staticOrigin && !isCleaningUp) {
         createMainWindow().catch((err) => {
           dialog.showErrorBox(
-            "SEMAHAN YKS",
+            "SEMAHAN GCS",
             `Uygulama penceresi açılamadı:\n${err.message}`
           );
         });
@@ -578,7 +578,7 @@ app
   })
   .catch((err) => {
     dialog.showErrorBox(
-      "SEMAHAN YKS",
+      "SEMAHAN GCS",
       `Uygulama başlatılamadı:\n${err && err.message ? err.message : String(err)}`
     );
     app.quit();

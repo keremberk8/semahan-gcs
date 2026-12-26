@@ -1,4 +1,4 @@
-package tr.semahan.yks;
+package tr.semahan.gcs;
 
 import com.getcapacitor.BridgeActivity;
 

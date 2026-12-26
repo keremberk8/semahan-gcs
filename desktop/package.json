@@ -1,7 +1,7 @@
 {
-  "name": "semahan-yks-desktop",
+  "name": "semahan-gcs-desktop",
   "version": "2.0.0",
-  "description": "SEMAHAN YKS — Yer Kontrol İstasyonu Masaüstü Uygulaması",
+  "description": "SEMAHAN GCS — Yer Kontrol İstasyonu Masaüstü Uygulaması",
   "author": "SEMAHAN <info@semahan.tr>",
   "homepage": "https://semahan.tr",
   "main": "main.js",
@@ -14,8 +14,8 @@
     "pack:linux": "electron-builder --linux dir"
   },
   "build": {
-    "appId": "tr.semahan.yks",
-    "productName": "SEMAHAN YKS",
+    "appId": "tr.semahan.gcs",
+    "productName": "SEMAHAN GCS",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -67,7 +67,7 @@
         "deb"
       ],
       "icon": "build/icon.png",
-      "executableName": "semahan-yks",
+      "executableName": "semahan-gcs",
       "category": "Utility",
       "maintainer": "SEMAHAN <info@semahan.tr>"
     },

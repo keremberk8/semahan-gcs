@@ -1,6 +1,6 @@
-# SEMAHAN YKS — Yer Kontrol İstasyonu
+# SEMAHAN GCS — Yer Kontrol İstasyonu
 
-**SEMAHAN İHA Takımı** için özelleştirilmiş, Türkçe, sabit kanat ve çok rotorlu otonom görev **Yer Kontrol İstasyonu (YKS)**.
+**SEMAHAN İHA Takımı** için özelleştirilmiş, Türkçe, sabit kanat ve çok rotorlu otonom görev **Yer Kontrol İstasyonu (GCS)**.
 
 > Bu proje, MIT lisanslı [MiravVaitha/uas-ground-station](https://github.com/MiravVaitha/uas-ground-station) temel alınarak geliştirilmiş; marka kimliği, gerçek saha telemetri/komut eksiklikleri, HSS/geofence, hava dirençli yük bırakma hesabı, çevrimdışı harita ve FPV desteğiyle kapsamlı olarak genişletilmiştir.
 
@@ -144,7 +144,7 @@ npm run lint && npm run build
 
 ## PC Masaüstü Uygulaması (Electron)
 
-SEMAHAN YKS, gömülü web sunucusuyla **Windows (`.exe`)**, **Linux (`.AppImage`, `.deb`)** ve **macOS (`.dmg`)** üzerinde bağımsız masaüstü uygulaması olarak çalışır (`desktop/`).
+SEMAHAN GCS, gömülü web sunucusuyla **Windows (`.exe`)**, **Linux (`.AppImage`, `.deb`)** ve **macOS (`.dmg`)** üzerinde bağımsız masaüstü uygulaması olarak çalışır (`desktop/`).
 
 - **Otomatik Backend Başlatma:** Uygulama açılışta `http://127.0.0.1:8000/health` adresini yoklar. Backend çalışmıyorsa ve yerel `backend/` diziniyle Python/`uvicorn` (`backend/.venv` veya sistem Python'u) bulunuyorsa `uvicorn app:app --host 0.0.0.0 --port 8000` otomatik olarak arka planda başlatılır ve uygulama kapanırken temizce sonlandırılır. Python/`uvicorn` yoksa uygulama çökmek yerine `TEKRAR` veya uzak backend modunda açılır.
 - **Yerel Derleme ve Çalıştırma:**
@@ -213,8 +213,8 @@ Web arayüzü `manifest.webmanifest` ve tam ekran (`standalone`) desteği içeri
    uvicorn app:app --host 0.0.0.0 --port 8000
    ```
    PC'nin yerel IP adresini öğrenmek için Linux/macOS'ta `ip addr` veya `ifconfig`, Windows'ta `ipconfig` çalıştırın (ör. `192.168.1.50`).
-3. Telefondaki SEMAHAN YKS uygulamasında **`Bağlantı`** penceresini açın.
-4. **`YKS Backend Sunucu Adresi`** alanına `http://<PC-IP>:8000` (ör. `http://192.168.1.50:8000`) girin.
+3. Telefondaki SEMAHAN GCS uygulamasında **`Bağlantı`** penceresini açın.
+4. **`GCS Backend Sunucu Adresi`** alanına `http://<PC-IP>:8000` (ör. `http://192.168.1.50:8000`) girin.
 5. **`Kaydet & Yeniden Bağlan`** butonuna dokunun. Varsayılan adrese dönmek için **`Varsayılan`** butonunu kullanabilirsiniz.
 
 > **Not:** Güvenlik duvarının TCP `8000` portuna yerel ağdan izin verdiğinden emin olun. Backend CORS ve Android Capacitor HTTP (`cleartext`) ayarları özel LAN IP aralıklarını (`192.168.x.x`, `10.x.x.x`, `172.16–31.x.x`) destekler.
