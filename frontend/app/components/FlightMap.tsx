@@ -1,41 +1,176 @@
 "use client";
 
 import { setWorkerUrl } from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Map, {
   Layer,
   Marker,
+  NavigationControl,
   Source,
   type MapLayerMouseEvent,
+  type MapRef,
+  type StyleSpecification,
 } from "react-map-gl/maplibre";
-import "maplibre-gl/dist/maplibre-gl.css";
+import { DEFAULT_HOME } from "../lib/config";
+import { makeCirclePolygon } from "../lib/geo";
+import type {
+  HssStatus,
+  MapPoint,
+  PlannedWaypoint,
+} from "../lib/telemetry";
 
-// MapLibre parses tiles in a Web Worker. Turbopack can't bundle MapLibre's
-// module worker (it serves HTML for the worker URL, killing tile loading),
-// so we serve the stock worker files from /public and point MapLibre there.
-// The two .mjs files in public/ are copied from node_modules/maplibre-gl/dist
-// and must be re-copied if maplibre-gl is upgraded.
 setWorkerUrl("/maplibre-gl-worker.mjs");
 
-// SITL home: CMAC field near Canberra.
-const HOME = { longitude: 149.165237, latitude: -35.363262 };
-
-export type PlannedWaypoint = {
-  lat_deg: number;
-  lon_deg: number;
-  alt_m: number;
-};
-
-export type MapPoint = { lat_deg: number; lon_deg: number };
+export type MapClickMode = "waypoint" | "target" | "hss" | "guided";
+export type MapLayerId = "vector" | "satellite" | "light" | "offline" | "custom";
 
 type Props = {
-  track: [number, number][]; // [lon, lat] pairs, oldest first
+  track: [number, number][];
   position: { lon: number; lat: number; hdg: number } | null;
   waypoints: PlannedWaypoint[];
-  activeSeq: number | null; // mission seq in flight; waypoint k is seq k+1
+  activeSeq: number | null;
   target: MapPoint | null;
   releasePoint: MapPoint | null;
+  guidedTarget: MapPoint | null;
+  hssStatuses: HssStatus[];
+  clickMode: MapClickMode;
+  onChangeClickMode: (mode: MapClickMode) => void;
   onMapClick: (lat_deg: number, lon_deg: number) => void;
+  customTileUrl: string;
+  homePoint?: MapPoint | null;
+  focusTrigger?: number;
 };
+
+const SATELLITE_STYLE: StyleSpecification = {
+  version: 8,
+  sources: {
+    esri: {
+      type: "raster",
+      tiles: [
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      ],
+      tileSize: 256,
+      maxzoom: 19,
+      attribution: "Tiles © Esri",
+    },
+  },
+  layers: [
+    {
+      id: "esri-satellite",
+      type: "raster",
+      source: "esri",
+      minzoom: 0,
+      maxzoom: 19,
+    },
+  ],
+};
+
+function makeOfflineStyle(): StyleSpecification {
+  const features: Array<{
+    type: "Feature";
+    geometry: { type: "LineString"; coordinates: [number, number][] };
+    properties: { major: number };
+  }> = [];
+  const step = 0.002;
+  const latMin = 39.68;
+  const latMax = 39.88;
+  const lonMin = 32.68;
+  const lonMax = 32.92;
+  for (let lat = latMin, i = 0; lat <= latMax; lat += step, i++) {
+    features.push({
+      type: "Feature",
+      geometry: {
+        type: "LineString",
+        coordinates: [
+          [lonMin, lat],
+          [lonMax, lat],
+        ],
+      },
+      properties: { major: i % 5 === 0 ? 1 : 0 },
+    });
+  }
+  for (let lon = lonMin, i = 0; lon <= lonMax; lon += step, i++) {
+    features.push({
+      type: "Feature",
+      geometry: {
+        type: "LineString",
+        coordinates: [
+          [lon, latMin],
+          [lon, latMax],
+        ],
+      },
+      properties: { major: i % 5 === 0 ? 1 : 0 },
+    });
+  }
+  return {
+    version: 8,
+    sources: {
+      grid: {
+        type: "geojson",
+        data: {
+          type: "FeatureCollection",
+          features,
+        },
+      },
+    },
+    layers: [
+      {
+        id: "offline-bg",
+        type: "background",
+        paint: { "background-color": "#090d14" },
+      },
+      {
+        id: "grid-minor",
+        type: "line",
+        source: "grid",
+        filter: ["==", ["get", "major"], 0],
+        paint: { "line-color": "#162032", "line-width": 1 },
+      },
+      {
+        id: "grid-major",
+        type: "line",
+        source: "grid",
+        filter: ["==", ["get", "major"], 1],
+        paint: { "line-color": "#243552", "line-width": 1.4 },
+      },
+    ],
+  };
+}
+
+function makeCustomRasterStyle(url: string): StyleSpecification {
+  return {
+    version: 8,
+    sources: {
+      custom: {
+        type: "raster",
+        tiles: [url],
+        tileSize: 256,
+        maxzoom: 19,
+      },
+    },
+    layers: [
+      { id: "custom-bg", type: "background", paint: { "background-color": "#090d14" } },
+      { id: "custom-tiles", type: "raster", source: "custom", minzoom: 0, maxzoom: 19 },
+    ],
+  };
+}
+
+function wpBadge(wp: PlannedWaypoint, idx: number): { label: string; cls: string } {
+  switch (wp.type) {
+    case "TAKEOFF":
+      return { label: "T", cls: "border-emerald-400 bg-emerald-600 text-white" };
+    case "LOITER_UNLIM":
+    case "LOITER_TURNS":
+      return { label: "L", cls: "border-violet-400 bg-violet-600 text-white" };
+    case "LAND":
+      return { label: "İ", cls: "border-rose-400 bg-rose-600 text-white" };
+    case "RTL":
+      return { label: "H", cls: "border-red-400 bg-red-600 text-white" };
+    default:
+      return { label: String(idx + 1), cls: "border-[#3b82f6] bg-[#11161f] text-sky-200" };
+  }
+}
 
 export default function FlightMap({
   track,
@@ -44,174 +179,473 @@ export default function FlightMap({
   activeSeq,
   target,
   releasePoint,
+  guidedTarget,
+  hssStatuses,
+  clickMode,
+  onChangeClickMode,
   onMapClick,
+  customTileUrl,
+  homePoint,
+  focusTrigger = 0,
 }: Props) {
-  const trackFeature = {
-    type: "Feature" as const,
-    geometry: { type: "LineString" as const, coordinates: track },
-    properties: {},
-  };
+  const mapRef = useRef<MapRef>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const centeredOnceRef = useRef(false);
+  const lastFocusTriggerRef = useRef(focusTrigger);
+  const positionRef = useRef(position);
+  const homePointRef = useRef(homePoint);
+  const [layer, setLayer] = useState<MapLayerId>("vector");
+  const [follow, setFollow] = useState(true);
 
-  const routeFeature = {
-    type: "Feature" as const,
-    geometry: {
-      type: "LineString" as const,
-      coordinates: waypoints.map((wp) => [wp.lon_deg, wp.lat_deg]),
-    },
-    properties: {},
-  };
+  useEffect(() => {
+    positionRef.current = position;
+  }, [position]);
+
+  useEffect(() => {
+    homePointRef.current = homePoint;
+  }, [homePoint]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      mapRef.current?.resize();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const offlineStyle = useMemo(() => makeOfflineStyle(), []);
+
+  const mapStyle = useMemo<string | StyleSpecification>(() => {
+    if (layer === "satellite") return SATELLITE_STYLE;
+    if (layer === "light") return "https://tiles.openfreemap.org/styles/liberty";
+    if (layer === "offline") return offlineStyle;
+    if (layer === "custom" && customTileUrl.trim()) {
+      return makeCustomRasterStyle(customTileUrl.trim());
+    }
+    return "https://tiles.openfreemap.org/styles/fiord";
+  }, [layer, offlineStyle, customTileUrl]);
+
+  // İlk konum geldiğinde veya takip açıkken İHA'ya odaklan
+  useEffect(() => {
+    if (!position || !mapRef.current) return;
+    if (!centeredOnceRef.current) {
+      mapRef.current.jumpTo({ center: [position.lon, position.lat], zoom: 14.5 });
+      centeredOnceRef.current = true;
+      return;
+    }
+    if (follow) {
+      mapRef.current.easeTo({
+        center: [position.lon, position.lat],
+        duration: 400,
+      });
+    }
+  }, [position, follow]);
+
+  // Klavye kısayolu (F) ile İHA'ya odaklan
+  useEffect(() => {
+    if (focusTrigger === lastFocusTriggerRef.current) return;
+    lastFocusTriggerRef.current = focusTrigger;
+    const targetPos = positionRef.current;
+    const targetHome = homePointRef.current;
+    const center: [number, number] | null = targetPos
+      ? [targetPos.lon, targetPos.lat]
+      : targetHome
+        ? [targetHome.lon_deg, targetHome.lat_deg]
+        : null;
+    if (center && mapRef.current) {
+      mapRef.current.easeTo({
+        center,
+        zoom: Math.max(mapRef.current.getZoom(), 14.2),
+        duration: 500,
+      });
+    }
+    const id = setTimeout(() => setFollow(true), 0);
+    return () => clearTimeout(id);
+  }, [focusTrigger]);
+
+  function centerOnAircraft() {
+    if (!position || !mapRef.current) return;
+    setFollow(true);
+    mapRef.current.easeTo({
+      center: [position.lon, position.lat],
+      zoom: Math.max(mapRef.current.getZoom(), 14.2),
+      duration: 500,
+    });
+  }
+
+  const trackFeature = useMemo(
+    () => ({
+      type: "Feature" as const,
+      geometry: { type: "LineString" as const, coordinates: track },
+      properties: {},
+    }),
+    [track]
+  );
+
+  const navWaypoints = useMemo(
+    () =>
+      waypoints
+        .map((wp, idx) => ({ wp, idx }))
+        .filter(({ wp }) => wp.type !== "DO_SET_SERVO" && wp.type !== "RTL" && wp.lat_deg !== 0),
+    [waypoints]
+  );
+
+  const routeFeature = useMemo(
+    () => ({
+      type: "Feature" as const,
+      geometry: {
+        type: "LineString" as const,
+        coordinates: navWaypoints.map(({ wp }) => [wp.lon_deg, wp.lat_deg]),
+      },
+      properties: {},
+    }),
+    [navWaypoints]
+  );
+
+  const releaseLineFeature = useMemo(
+    () =>
+      target && releasePoint
+        ? {
+            type: "Feature" as const,
+            geometry: {
+              type: "LineString" as const,
+              coordinates: [
+                [releasePoint.lon_deg, releasePoint.lat_deg],
+                [target.lon_deg, target.lat_deg],
+              ],
+            },
+            properties: {},
+          }
+        : null,
+    [target, releasePoint]
+  );
+
+  const hssFillCollection = useMemo(
+    () => ({
+      type: "FeatureCollection" as const,
+      features: hssStatuses.map(({ zone, status }) => ({
+        type: "Feature" as const,
+        geometry: {
+          type: "Polygon" as const,
+          coordinates: makeCirclePolygon(
+            { lat_deg: zone.lat_deg, lon_deg: zone.lon_deg },
+            zone.radius_m
+          ),
+        },
+        properties: { status },
+      })),
+    }),
+    [hssStatuses]
+  );
+
+  const hssBufferCollection = useMemo(
+    () => ({
+      type: "FeatureCollection" as const,
+      features: hssStatuses.map(({ zone }) => ({
+        type: "Feature" as const,
+        geometry: {
+          type: "Polygon" as const,
+          coordinates: makeCirclePolygon(
+            { lat_deg: zone.lat_deg, lon_deg: zone.lon_deg },
+            zone.radius_m + 40
+          ),
+        },
+        properties: {},
+      })),
+    }),
+    [hssStatuses]
+  );
 
   function handleClick(e: MapLayerMouseEvent) {
     onMapClick(e.lngLat.lat, e.lngLat.lng);
   }
 
-  const releaseLineFeature =
-    target && releasePoint
-      ? {
-          type: "Feature" as const,
-          geometry: {
-            type: "LineString" as const,
-            coordinates: [
-              [releasePoint.lon_deg, releasePoint.lat_deg],
-              [target.lon_deg, target.lat_deg],
-            ],
-          },
-          properties: {},
-        }
-      : null;
-
   return (
-    <Map
-      initialViewState={{ ...HOME, zoom: 14.5 }}
-      mapStyle="https://tiles.openfreemap.org/styles/fiord"
-      style={{ width: "100%", height: "100%" }}
-      onClick={handleClick}
-      cursor="crosshair"
-    >
-      <Source id="route" type="geojson" data={routeFeature}>
-        <Layer
-          id="route-line"
-          type="line"
-          paint={{
-            "line-color": "#898781",
-            "line-width": 2,
-            "line-dasharray": [2, 2],
-          }}
-        />
-      </Source>
-      <Source id="track" type="geojson" data={trackFeature}>
-        <Layer
-          id="track-line"
-          type="line"
-          paint={{
-            "line-color": "#3987e5",
-            "line-width": 3,
-          }}
-          layout={{ "line-cap": "round", "line-join": "round" }}
-        />
-      </Source>
-      {waypoints.map((wp, i) => {
-        const active = activeSeq !== null && activeSeq === i + 1;
-        return (
-          <Marker
-            key={i}
-            longitude={wp.lon_deg}
-            latitude={wp.lat_deg}
-            anchor="center"
-          >
-            <div
-              className={`flex h-6 w-6 items-center justify-center rounded-full border-2 text-[11px] font-semibold ${
-                active
-                  ? "border-[#3987e5] bg-[#3987e5] text-white ring-4 ring-[#3987e5]/30"
-                  : "border-[#898781] bg-[#1a1a19] text-[#c3c2b7]"
-              }`}
-            >
-              {i + 1}
-            </div>
-          </Marker>
-        );
-      })}
-      {releaseLineFeature && (
-        <Source id="release-line" type="geojson" data={releaseLineFeature}>
+    <div ref={containerRef} className="relative h-full w-full">
+      <Map
+        ref={mapRef}
+        initialViewState={{ ...DEFAULT_HOME, zoom: 14 }}
+        mapStyle={mapStyle}
+        style={{ width: "100%", height: "100%" }}
+        onClick={handleClick}
+        onDragStart={() => setFollow(false)}
+        cursor="crosshair"
+      >
+        <NavigationControl position="bottom-right" />
+
+        {/* HSS buffer & yasaklı alan */}
+        <Source id="hss-buffer" type="geojson" data={hssBufferCollection}>
           <Layer
-            id="release-line-layer"
+            id="hss-buffer-line"
             type="line"
             paint={{
-              "line-color": "#d95926",
-              "line-width": 2,
-              "line-dasharray": [1.5, 1.5],
+              "line-color": "#f59e0b",
+              "line-width": 1.5,
+              "line-dasharray": [3, 3],
+              "line-opacity": 0.7,
             }}
           />
         </Source>
-      )}
-      {target && (
-        <Marker
-          longitude={target.lon_deg}
-          latitude={target.lat_deg}
-          anchor="center"
+        <Source id="hss-fill" type="geojson" data={hssFillCollection}>
+          <Layer
+            id="hss-fill-layer"
+            type="fill"
+            paint={{
+              "fill-color": "#ef4444",
+              "fill-opacity": 0.22,
+            }}
+          />
+          <Layer
+            id="hss-outline-layer"
+            type="line"
+            paint={{
+              "line-color": "#ef4444",
+              "line-width": 2,
+            }}
+          />
+        </Source>
+
+        {/* Görev rotası */}
+        <Source id="route" type="geojson" data={routeFeature}>
+          <Layer
+            id="route-line"
+            type="line"
+            paint={{
+              "line-color": "#94a3b8",
+              "line-width": 2,
+              "line-dasharray": [2, 2],
+            }}
+          />
+        </Source>
+
+        {/* Canlı / Tekrar uçuş izi */}
+        <Source id="track" type="geojson" data={trackFeature}>
+          <Layer
+            id="track-line"
+            type="line"
+            paint={{
+              "line-color": "#3b82f6",
+              "line-width": 3,
+            }}
+            layout={{ "line-cap": "round", "line-join": "round" }}
+          />
+        </Source>
+
+        {/* Yük bırakma hattı */}
+        {releaseLineFeature && (
+          <Source id="release-line" type="geojson" data={releaseLineFeature}>
+            <Layer
+              id="release-line-layer"
+              type="line"
+              paint={{
+                "line-color": "#d95926",
+                "line-width": 2,
+                "line-dasharray": [1.5, 1.5],
+              }}
+            />
+          </Source>
+        )}
+
+        {/* HSS etiketleri */}
+        {hssStatuses.map(({ zone }) => (
+          <Marker
+            key={zone.id}
+            longitude={zone.lon_deg}
+            latitude={zone.lat_deg}
+            anchor="center"
+          >
+            <div className="pointer-events-none rounded bg-red-950/85 px-1.5 py-0.5 text-[10px] font-bold text-red-200 border border-red-500/40 whitespace-nowrap">
+              {zone.name} ({zone.radius_m}m)
+            </div>
+          </Marker>
+        ))}
+
+        {/* Waypoint işaretleri */}
+        {navWaypoints.map(({ wp, idx }) => {
+          const active = activeSeq !== null && activeSeq === idx + 1;
+          const badge = wpBadge(wp, idx);
+          return (
+            <Marker
+              key={`${idx}-${wp.lat_deg}-${wp.lon_deg}`}
+              longitude={wp.lon_deg}
+              latitude={wp.lat_deg}
+              anchor="center"
+            >
+              <div
+                className={`flex h-6 w-6 items-center justify-center rounded-full border-2 text-[11px] font-bold shadow-md ${
+                  active
+                    ? "border-white bg-[#2965af] text-white ring-4 ring-[#3b82f6]/40"
+                    : badge.cls
+                }`}
+              >
+                {badge.label}
+              </div>
+            </Marker>
+          );
+        })}
+
+        {/* Home noktası */}
+        {homePoint && (
+          <Marker
+            longitude={homePoint.lon_deg}
+            latitude={homePoint.lat_deg}
+            anchor="center"
+          >
+            <div
+              title={`Home (${homePoint.lat_deg.toFixed(5)}, ${homePoint.lon_deg.toFixed(5)})`}
+              aria-label="Home noktası"
+              className="flex h-6 w-6 items-center justify-center rounded-full border-2 border-emerald-200 bg-emerald-600 text-[11px] font-bold text-white shadow-md"
+            >
+              H
+            </div>
+          </Marker>
+        )}
+
+        {/* Guided hedef */}
+        {guidedTarget && (
+          <Marker
+            longitude={guidedTarget.lon_deg}
+            latitude={guidedTarget.lat_deg}
+            anchor="center"
+          >
+            <div className="flex h-6 w-6 items-center justify-center rounded-full border-2 border-emerald-300 bg-emerald-600/80 text-[10px] font-bold text-white shadow">
+              G
+            </div>
+          </Marker>
+        )}
+
+        {/* Hedef */}
+        {target && (
+          <Marker longitude={target.lon_deg} latitude={target.lat_deg} anchor="center">
+            <svg width="26" height="26" viewBox="0 0 26 26">
+              <circle cx="13" cy="13" r="8" fill="none" stroke="#ffffff" strokeWidth="2" />
+              <circle cx="13" cy="13" r="2" fill="#ffffff" />
+              <path d="M13 1 V6 M13 20 V25 M1 13 H6 M20 13 H25" stroke="#ffffff" strokeWidth="2" />
+            </svg>
+          </Marker>
+        )}
+
+        {/* Bırakma noktası */}
+        {releasePoint && (
+          <Marker
+            longitude={releasePoint.lon_deg}
+            latitude={releasePoint.lat_deg}
+            anchor="center"
+          >
+            <svg width="24" height="24" viewBox="0 0 24 24">
+              <circle
+                cx="12"
+                cy="12"
+                r="8"
+                fill="rgba(217,89,38,0.28)"
+                stroke="#d95926"
+                strokeWidth="2.5"
+              />
+              <path d="M12 6 V18 M6 12 H18" stroke="#d95926" strokeWidth="2" />
+            </svg>
+          </Marker>
+        )}
+
+        {/* SEMAHAN İHA silüeti */}
+        {position && (
+          <Marker
+            longitude={position.lon}
+            latitude={position.lat}
+            rotation={position.hdg}
+            rotationAlignment="map"
+          >
+            <svg width="32" height="32" viewBox="0 0 32 32" aria-label="SEMAHAN İHA konumu">
+              <path
+                d="M16 2 L19 11 L30 16 L30 19 L19 17 L18 25 L23 28 L23 30 L16 28 L9 30 L9 28 L14 25 L13 17 L2 19 L2 16 L13 11 Z"
+                fill="#ffffff"
+                stroke="#2965af"
+                strokeWidth="1.6"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </Marker>
+        )}
+      </Map>
+
+      {/* Üst harita araç çubukları (mobilde üst üste, geniş ekranda sağ/sol) */}
+      <div className="pointer-events-none absolute inset-x-2 top-2 z-10 flex flex-col items-start gap-1.5 sm:inset-x-3 sm:top-3 sm:flex-row sm:items-start sm:justify-between">
+        {/* Harita tıklama araç çubuğu */}
+        <div
+          aria-label="Harita araçları"
+          className="pointer-events-auto flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-slate-600/40 bg-[#0d121a]/90 p-1 shadow-lg backdrop-blur"
         >
-          {/* Target: crosshair */}
-          <svg width="26" height="26" viewBox="0 0 26 26">
-            <circle
-              cx="13"
-              cy="13"
-              r="8"
-              fill="none"
-              stroke="#ffffff"
-              strokeWidth="2"
-            />
-            <circle cx="13" cy="13" r="2" fill="#ffffff" />
-            <path
-              d="M13 1 V6 M13 20 V25 M1 13 H6 M20 13 H25"
-              stroke="#ffffff"
-              strokeWidth="2"
-            />
-          </svg>
-        </Marker>
-      )}
-      {releasePoint && (
-        <Marker
-          longitude={releasePoint.lon_deg}
-          latitude={releasePoint.lat_deg}
-          anchor="center"
+          {(
+            [
+              ["waypoint", "Waypoint"],
+              ["target", "Hedef"],
+              ["hss", "HSS Ekle"],
+              ["guided", "Guided Git"],
+            ] as [MapClickMode, string][]
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => onChangeClickMode(id)}
+              className={`min-h-[28px] rounded-md px-2 py-1 text-[10.5px] font-semibold transition-colors sm:px-2.5 sm:text-[11px] ${
+                clickMode === id
+                  ? id === "hss"
+                    ? "bg-red-600 text-white"
+                    : id === "target"
+                      ? "bg-[#d95926] text-white"
+                      : id === "guided"
+                        ? "bg-emerald-600 text-white"
+                        : "bg-[#2965af] text-white"
+                  : "text-slate-300 hover:bg-slate-800 hover:text-white"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+          <span className="mx-0.5 h-4 w-px bg-slate-700" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => (follow ? setFollow(false) : centerOnAircraft())}
+            className={`min-h-[28px] rounded-md px-2 py-1 text-[10.5px] font-medium transition-colors sm:text-[11px] ${
+              follow
+                ? "bg-sky-500/20 text-sky-300"
+                : "text-slate-300 hover:bg-slate-800 hover:text-white"
+            }`}
+          >
+            {follow ? "Takip Açık" : "Odaklan"}
+          </button>
+        </div>
+
+        {/* Katman seçici */}
+        <div
+          aria-label="Harita katmanları"
+          className="pointer-events-auto flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-slate-600/40 bg-[#0d121a]/90 p-1 shadow-lg backdrop-blur"
         >
-          {/* Release point: ring + drop cross in series-2 orange */}
-          <svg width="22" height="22" viewBox="0 0 22 22">
-            <circle
-              cx="11"
-              cy="11"
-              r="8"
-              fill="rgba(217,89,38,0.25)"
-              stroke="#d95926"
-              strokeWidth="2.5"
-            />
-            <path
-              d="M11 6 V16 M6 11 H16"
-              stroke="#d95926"
-              strokeWidth="2"
-            />
-          </svg>
-        </Marker>
-      )}
-      {position && (
-        <Marker
-          longitude={position.lon}
-          latitude={position.lat}
-          rotation={position.hdg}
-          rotationAlignment="map"
-        >
-          {/* Dart glyph pointing north at rotation 0 */}
-          <svg width="26" height="26" viewBox="0 0 24 24">
-            <path
-              d="M12 2 L19 21 L12 17 L5 21 Z"
-              fill="#ffffff"
-              stroke="#0d0d0d"
-              strokeWidth="1.5"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </Marker>
-      )}
-    </Map>
+          {(
+            [
+              ["vector", "Vektör"],
+              ["satellite", "Uydu"],
+              ["light", "Açık"],
+              ["offline", "Offline Grid"],
+              ...(customTileUrl.trim() ? ([["custom", "Özel"]] as [MapLayerId, string][]) : []),
+            ] as [MapLayerId, string][]
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setLayer(id)}
+              className={`min-h-[28px] rounded-md px-2 py-1 text-[10.5px] font-medium transition-colors sm:text-[11px] ${
+                layer === id
+                  ? "bg-[#2965af] text-white"
+                  : "text-slate-300 hover:bg-slate-800 hover:text-white"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
   );
 }

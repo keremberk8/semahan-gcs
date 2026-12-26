@@ -13,7 +13,16 @@ import {
 export type ChartPoint = {
   time_s: number;
   alt_m?: number;
+  airspeed_mps?: number;
   battery_v?: number;
+  battery_a?: number;
+};
+
+type SeriesDef = {
+  key: keyof Omit<ChartPoint, "time_s">;
+  label: string;
+  color: string;
+  unit: string;
 };
 
 function formatClock(s: number): string {
@@ -24,74 +33,85 @@ function formatClock(s: number): string {
 
 type Props = {
   title: string;
-  unit: string;
   data: ChartPoint[];
-  dataKey: "alt_m" | "battery_v";
-  color: string;
+  series: SeriesDef[];
   domain?: [number | "auto" | "dataMin", number | "auto" | "dataMax"];
 };
 
 export default function TelemetryChart({
   title,
-  unit,
   data,
-  dataKey,
-  color,
+  series,
   domain = ["auto", "auto"],
 }: Props) {
   return (
-    <div className="rounded-lg border border-white/10 bg-[#1a1a19] p-3">
-      <div className="mb-1 flex items-center gap-2">
-        <span
-          className="inline-block h-[3px] w-4 rounded-full"
-          style={{ backgroundColor: color }}
-        />
-        <span className="text-xs font-medium uppercase tracking-wider text-[#c3c2b7]">
+    <div className="rounded-xl border border-slate-700/50 bg-[#11161f] p-3">
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">
           {title}
-          <span className="ml-1 normal-case text-[#898781]">{unit}</span>
         </span>
+        <div className="flex items-center gap-3">
+          {series.map((s) => (
+            <span key={s.key} className="flex items-center gap-1.5 text-[11px] text-slate-400">
+              <span
+                className="inline-block h-[3px] w-3.5 rounded-full"
+                style={{ backgroundColor: s.color }}
+              />
+              {s.label} ({s.unit})
+            </span>
+          ))}
+        </div>
       </div>
-      <ResponsiveContainer width="100%" height={150}>
+      <ResponsiveContainer width="100%" height={145}>
         <LineChart data={data} margin={{ top: 6, right: 6, bottom: 0, left: -12 }}>
-          <CartesianGrid stroke="#2c2c2a" vertical={false} />
+          <CartesianGrid stroke="#1e293b" vertical={false} />
           <XAxis
             dataKey="time_s"
             type="number"
             domain={["dataMin", "dataMax"]}
             tickFormatter={formatClock}
-            stroke="#383835"
-            tick={{ fill: "#898781", fontSize: 11 }}
+            stroke="#334155"
+            tick={{ fill: "#94a3b8", fontSize: 10 }}
             tickLine={false}
             interval="preserveStartEnd"
           />
           <YAxis
             domain={domain}
-            stroke="#383835"
-            tick={{ fill: "#898781", fontSize: 11 }}
+            stroke="#334155"
+            tick={{ fill: "#94a3b8", fontSize: 10 }}
             tickLine={false}
-            width={46}
+            width={44}
           />
           <Tooltip
             isAnimationActive={false}
-            cursor={{ stroke: "#898781", strokeDasharray: "3 3" }}
+            cursor={{ stroke: "#64748b", strokeDasharray: "3 3" }}
             contentStyle={{
-              backgroundColor: "#1a1a19",
-              border: "1px solid rgba(255,255,255,0.10)",
+              backgroundColor: "#0f1520",
+              border: "1px solid rgba(148,163,184,0.25)",
               borderRadius: 6,
-              color: "#ffffff",
-              fontSize: 12,
+              color: "#f1f5f9",
+              fontSize: 11,
             }}
             labelFormatter={(v) => `t ${formatClock(Number(v))}`}
-            formatter={(value) => [`${Number(value).toFixed(1)} ${unit}`, null]}
+            formatter={(value, name) => {
+              const s = series.find((x) => x.key === name);
+              return [
+                `${Number(value).toFixed(1)} ${s?.unit ?? ""}`,
+                s?.label ?? String(name),
+              ];
+            }}
           />
-          <Line
-            type="monotone"
-            dataKey={dataKey}
-            stroke={color}
-            strokeWidth={2}
-            dot={false}
-            isAnimationActive={false}
-          />
+          {series.map((s) => (
+            <Line
+              key={s.key}
+              type="monotone"
+              dataKey={s.key}
+              stroke={s.color}
+              strokeWidth={2}
+              dot={false}
+              isAnimationActive={false}
+            />
+          ))}
         </LineChart>
       </ResponsiveContainer>
     </div>

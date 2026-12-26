@@ -1,82 +1,237 @@
-"""MAVLink mission upload.
+"""MAVLink görev yükleme, araçtan okuma ve temizleme (ArduPilot & PX4 uyumlu).
 
-Uploading a mission is a handshake driven by the autopilot:
-
-    GCS:        MISSION_COUNT (n items)
-    autopilot:  MISSION_REQUEST_INT seq=0
-    GCS:        MISSION_ITEM_INT   seq=0
-    autopilot:  MISSION_REQUEST_INT seq=1
-    ...
-    autopilot:  MISSION_ACK (accepted / error)
-
-The autopilot pulls items one by one so it can re-request anything lost on
-a radio link; it may also re-request a seq it already asked for, which is
-why the loop below answers whatever seq the request names rather than
-counting up itself.
-
-Must be called from the thread that owns the MAVLink connection (the
-reader thread in app.py) — the autopilot's requests arrive interleaved
-with telemetry, and only one thread may recv from the link.
+Sadece MAVLink bağlantısının sahibi olan reader thread içinden çağrılmalıdır.
 """
 
 from pymavlink import mavutil
 
-# Older ArduPilot builds ask with MISSION_REQUEST, newer with
-# MISSION_REQUEST_INT; both carry just a seq and are answered the same way.
 _REQUEST_TYPES = ["MISSION_REQUEST", "MISSION_REQUEST_INT", "MISSION_ACK"]
+_ITEM_TYPES = ["MISSION_ITEM_INT", "MISSION_ITEM"]
+
+WP_TYPE_TO_CMD: dict[str, int] = {
+    "WAYPOINT": mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
+    "TAKEOFF": mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
+    "LOITER_UNLIM": mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM,
+    "LOITER_TURNS": mavutil.mavlink.MAV_CMD_NAV_LOITER_TURNS,
+    "LAND": mavutil.mavlink.MAV_CMD_NAV_LAND,
+    "RTL": mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH,
+    "DO_SET_SERVO": mavutil.mavlink.MAV_CMD_DO_SET_SERVO,
+}
+
+CMD_TO_WP_TYPE: dict[int, str] = {v: k for k, v in WP_TYPE_TO_CMD.items()}
 
 
-def upload(conn, waypoints: list[dict]) -> None:
-    """Upload waypoints as a fresh mission. Raises RuntimeError on failure.
+def _build_params(wp: dict) -> tuple[int, int, float, float, float, float, int, int, float]:
+    """Waypoint sözlüğünü MAVLink MISSION_ITEM_INT alanlarına dönüştürür."""
+    wp_type = str(wp.get("type", "WAYPOINT")).upper()
+    command = WP_TYPE_TO_CMD.get(wp_type, mavutil.mavlink.MAV_CMD_NAV_WAYPOINT)
 
-    waypoints: [{"lat_deg": float, "lon_deg": float, "alt_m": float}, ...]
-    Item 0 of an ArduPilot mission is reserved for home, so item k here
-    becomes seq k+1 and the count is len(waypoints) + 1. We send a dummy
-    item 0 — ArduPilot replaces it with the real home position.
-    """
-    count = len(waypoints) + 1
+    lat_deg = float(wp.get("lat_deg", 0.0))
+    lon_deg = float(wp.get("lon_deg", 0.0))
+    alt_m = float(wp.get("alt_m", 0.0))
+
+    param1 = float(wp.get("param1", 0.0) or 0.0)
+    param2 = float(wp.get("param2", 0.0) or 0.0)
+    param3 = float(wp.get("param3", 0.0) or 0.0)
+    param4 = float(wp.get("param4", 0.0) or 0.0)
+
+    if wp_type == "WAYPOINT":
+        if "hold_s" in wp and wp["hold_s"] is not None:
+            param1 = float(wp["hold_s"])
+        if "radius_m" in wp and wp["radius_m"] is not None:
+            param2 = float(wp["radius_m"])
+    elif wp_type == "TAKEOFF":
+        if param1 == 0.0:
+            param1 = float(wp.get("pitch_deg", 15.0) or 15.0)
+    elif wp_type == "LOITER_UNLIM":
+        if "radius_m" in wp and wp["radius_m"] is not None:
+            param3 = float(wp["radius_m"])
+        elif param3 == 0.0:
+            param3 = 50.0
+    elif wp_type == "LOITER_TURNS":
+        if "turns" in wp and wp["turns"] is not None:
+            param1 = float(wp["turns"])
+        elif param1 == 0.0:
+            param1 = 2.0
+        if "radius_m" in wp and wp["radius_m"] is not None:
+            param3 = float(wp["radius_m"])
+        elif param3 == 0.0:
+            param3 = 50.0
+    elif wp_type == "DO_SET_SERVO":
+        frame = mavutil.mavlink.MAV_FRAME_MISSION
+        param1 = float(wp.get("servo_channel", param1 or 9))
+        param2 = float(wp.get("pwm", param2 or 1900))
+        return command, frame, param1, param2, 0.0, 0.0, 0, 0, 0.0
+
+    frame = mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT
+    lat_e7 = int(round(lat_deg * 1e7))
+    lon_e7 = int(round(lon_deg * 1e7))
+    return command, frame, param1, param2, param3, param4, lat_e7, lon_e7, alt_m
+
+
+def _parse_mission_item(msg) -> dict:
+    """MISSION_ITEM_INT veya MISSION_ITEM mesajını normalize waypoint'e çevirir."""
+    cmd = int(msg.command)
+    wp_type = CMD_TO_WP_TYPE.get(cmd, "WAYPOINT")
+    is_int = msg.get_type() == "MISSION_ITEM_INT"
+    scale = 1e7 if is_int else 1.0
+
+    lat_deg = round(float(msg.x) / scale, 7)
+    lon_deg = round(float(msg.y) / scale, 7)
+    alt_m = round(float(msg.z), 2)
+
+    item: dict = {
+        "type": wp_type,
+        "lat_deg": lat_deg,
+        "lon_deg": lon_deg,
+        "alt_m": alt_m,
+        "param1": round(float(msg.param1), 2),
+        "param2": round(float(msg.param2), 2),
+        "param3": round(float(msg.param3), 2),
+        "param4": round(float(msg.param4), 2),
+    }
+
+    if wp_type == "WAYPOINT":
+        item["hold_s"] = round(float(msg.param1), 2)
+        item["radius_m"] = round(float(msg.param2), 2)
+    elif wp_type == "TAKEOFF":
+        item["pitch_deg"] = round(float(msg.param1), 2)
+    elif wp_type == "LOITER_UNLIM":
+        item["radius_m"] = round(float(msg.param3), 2)
+    elif wp_type == "LOITER_TURNS":
+        item["turns"] = round(float(msg.param1), 2)
+        item["radius_m"] = round(float(msg.param3), 2)
+    elif wp_type == "DO_SET_SERVO":
+        item["servo_channel"] = int(round(float(msg.param1)))
+        item["pwm"] = int(round(float(msg.param2)))
+
+    return item
+
+
+def _ack_name(ack_type: int) -> str:
+    entry = mavutil.mavlink.enums.get("MAV_MISSION_RESULT", {}).get(ack_type)
+    return entry.name if entry else f"MAV_MISSION_RESULT_{ack_type}"
+
+
+def upload(
+    conn,
+    waypoints: list[dict],
+    autopilot: str = "ArduPilot",
+    timeout_s: float = 5.0,
+) -> int:
+    """Görev listesini otopilota yükler. Yüklenen görev öğesi sayısını döndürür."""
+    use_dummy_home = autopilot != "PX4"
+    items = ([{"type": "WAYPOINT", "lat_deg": 0.0, "lon_deg": 0.0, "alt_m": 0.0}] if use_dummy_home else []) + list(waypoints)
+    count = len(items)
+
     conn.mav.mission_count_send(
-        conn.target_system, conn.target_component, count
+        conn.target_system,
+        conn.target_component,
+        count,
+        mavutil.mavlink.MAV_MISSION_TYPE_MISSION,
     )
 
-    # Answer requests until the autopilot delivers its verdict. Don't count
-    # answers: a request may be repeated, and only MISSION_ACK ends the
-    # conversation.
     while True:
-        msg = conn.recv_match(type=_REQUEST_TYPES, blocking=True, timeout=5)
+        msg = conn.recv_match(type=_REQUEST_TYPES, blocking=True, timeout=timeout_s)
         if msg is None:
-            raise RuntimeError("mission upload timed out")
+            raise RuntimeError("Görev yükleme zaman aşımına uğradı.")
         if msg.get_type() == "MISSION_ACK":
             if msg.type == mavutil.mavlink.MAV_MISSION_ACCEPTED:
-                return
-            raise RuntimeError(f"mission rejected: {_ack_name(msg.type)}")
+                return len(waypoints)
+            raise RuntimeError(f"Görev reddedildi: {_ack_name(msg.type)}")
 
-        seq = msg.seq
-        if seq == 0:
-            lat_e7, lon_e7, alt = 0, 0, 0.0  # dummy home, autopilot overwrites
+        seq = int(msg.seq)
+        if seq < 0 or seq >= count:
+            raise RuntimeError(f"Geçersiz görev sırası istendi: seq={seq}")
+
+        if use_dummy_home and seq == 0:
+            command = mavutil.mavlink.MAV_CMD_NAV_WAYPOINT
+            frame = mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT
+            param1 = param2 = param3 = param4 = 0.0
+            lat_e7 = lon_e7 = 0
+            alt_m = 0.0
         else:
-            wp = waypoints[seq - 1]
-            lat_e7 = int(wp["lat_deg"] * 1e7)
-            lon_e7 = int(wp["lon_deg"] * 1e7)
-            alt = float(wp["alt_m"])
+            command, frame, param1, param2, param3, param4, lat_e7, lon_e7, alt_m = _build_params(items[seq])
 
         conn.mav.mission_item_int_send(
             conn.target_system,
             conn.target_component,
             seq,
-            # Altitude measured relative to home, matching alt_m in the
-            # normalized telemetry format.
-            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
-            mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
-            0,  # current: this is not the active item
-            1,  # autocontinue to the next item
-            0.0, 0.0, 0.0, 0.0,  # NAV_WAYPOINT params (hold, radius...) unused
+            frame,
+            command,
+            1 if (not use_dummy_home and seq == 0) else 0,
+            1,  # autocontinue
+            param1,
+            param2,
+            param3,
+            param4,
             lat_e7,
             lon_e7,
-            alt,
+            alt_m,
+            mavutil.mavlink.MAV_MISSION_TYPE_MISSION,
         )
 
 
-def _ack_name(ack_type: int) -> str:
-    entry = mavutil.mavlink.enums["MAV_MISSION_RESULT"].get(ack_type)
-    return entry.name if entry else f"MAV_MISSION_RESULT {ack_type}"
+def download(
+    conn,
+    autopilot: str = "ArduPilot",
+    timeout_s: float = 5.0,
+) -> list[dict]:
+    """Otopilottaki kayıtlı görevi okuyup normalize liste olarak döndürür."""
+    conn.mav.mission_request_list_send(
+        conn.target_system,
+        conn.target_component,
+        mavutil.mavlink.MAV_MISSION_TYPE_MISSION,
+    )
+
+    count_msg = conn.recv_match(type="MISSION_COUNT", blocking=True, timeout=timeout_s)
+    if count_msg is None:
+        raise RuntimeError("Araçtan görev sayısı alınamadı (zaman aşımı).")
+
+    total = int(count_msg.count)
+    raw_items: list[dict] = []
+
+    for seq in range(total):
+        conn.mav.mission_request_int_send(
+            conn.target_system,
+            conn.target_component,
+            seq,
+            mavutil.mavlink.MAV_MISSION_TYPE_MISSION,
+        )
+        msg = conn.recv_match(type=_ITEM_TYPES, blocking=True, timeout=timeout_s)
+        if msg is None:
+            # Eski ArduPilot sürümleri için MISSION_REQUEST ile bir kez daha dene
+            conn.mav.mission_request_send(
+                conn.target_system,
+                conn.target_component,
+                seq,
+            )
+            msg = conn.recv_match(type=_ITEM_TYPES, blocking=True, timeout=timeout_s)
+        if msg is None:
+            raise RuntimeError(f"Görev öğesi okunamadı (seq={seq}).")
+        raw_items.append(_parse_mission_item(msg))
+
+    conn.mav.mission_ack_send(
+        conn.target_system,
+        conn.target_component,
+        mavutil.mavlink.MAV_MISSION_ACCEPTED,
+        mavutil.mavlink.MAV_MISSION_TYPE_MISSION,
+    )
+
+    if autopilot != "PX4" and raw_items:
+        return raw_items[1:]
+    return raw_items
+
+
+def clear(conn, timeout_s: float = 5.0) -> None:
+    """Otopilottaki tüm görev öğelerini temizler."""
+    conn.mav.mission_clear_all_send(
+        conn.target_system,
+        conn.target_component,
+        mavutil.mavlink.MAV_MISSION_TYPE_MISSION,
+    )
+    msg = conn.recv_match(type="MISSION_ACK", blocking=True, timeout=timeout_s)
+    if msg is None:
+        raise RuntimeError("Görev silme onayı alınamadı (zaman aşımı).")
+    if msg.type != mavutil.mavlink.MAV_MISSION_ACCEPTED:
+        raise RuntimeError(f"Görev silme reddedildi: {_ack_name(msg.type)}")

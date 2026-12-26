@@ -1,3 +1,4 @@
 pymavlink
 fastapi
 uvicorn[standard]
+pyserial

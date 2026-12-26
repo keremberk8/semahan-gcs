@@ -168,3 +168,19 @@ terrain/
 # OS
 .DS_Store
 Thumbs.db
+
+# Web static export & Desktop / Mobile packaging
+frontend/out/
+desktop/node_modules/
+desktop/dist/
+mobile/node_modules/
+mobile/android/local.properties
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/ios/App/Pods/
+*.apk
+*.AppImage
+*.exe
+*.dmg
+

@@ -1,0 +1,21 @@
+{
+  "name": "semahan-yks-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SEMAHAN YKS mobile wrapper (Android & iOS) using Capacitor",
+  "scripts": {
+    "sync": "cap sync",
+    "sync:android": "cap sync android",
+    "sync:ios": "cap sync ios",
+    "build:apk": "cd android && ./gradlew assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.7.2",
+    "@capacitor/cli": "^8.7.2",
+    "@capacitor/core": "^8.7.2",
+    "@capacitor/ios": "^8.7.2"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2"
+  }
+}

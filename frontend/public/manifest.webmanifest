@@ -1,0 +1,21 @@
+{
+  "name": "SEMAHAN YKS — Yer Kontrol İstasyonu",
+  "short_name": "SEMAHAN YKS",
+  "description": "SEMAHAN İHA Takımı sabit kanat ve otonom görev Yer Kontrol İstasyonu",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090c11",
+  "theme_color": "#090c11",
+  "icons": [
+    {
+      "src": "/brand/semahan-profil.png",
+      "sizes": "1080x1080",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
