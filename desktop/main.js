@@ -332,6 +332,8 @@ async function startBackendIfNeeded() {
         detached: false,
         env: {
           ...process.env,
+          PYTHONUTF8: "1",
+          PYTHONIOENCODING: "utf-8",
           HOST: "0.0.0.0",
           PORT: String(BACKEND_PORT),
           SEMAHAN_RECORDINGS_DIR: recordingsDir,
@@ -381,6 +383,11 @@ async function startBackendIfNeeded() {
       stdio: "ignore",
       windowsHide: true,
       detached: false,
+      env: {
+        ...process.env,
+        PYTHONUTF8: "1",
+        PYTHONIOENCODING: "utf-8",
+      },
     },
     "python"
   );
@@ -396,6 +403,17 @@ function stopBackend() {
 
   try {
     if (proc.exitCode !== null || proc.signalCode !== null) {
+      return;
+    }
+    if (process.platform === "win32") {
+      if (Number.isInteger(proc.pid)) {
+        execFile(
+          "taskkill",
+          ["/pid", String(proc.pid), "/t", "/f"],
+          { windowsHide: true },
+          () => {}
+        );
+      }
       return;
     }
     let exited = false;

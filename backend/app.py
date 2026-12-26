@@ -18,6 +18,12 @@ from pathlib import Path
 from typing import Any, Callable, Literal
 
 os.environ.setdefault("MAVLINK20", "1")
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -534,7 +540,7 @@ async def recorder() -> None:
     RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     path = RECORDINGS_DIR / f"{stamp}-{os.getpid()}.jsonl"
-    print(f"[recorder] hazır: {path}")
+    print(f"[recorder] hazir: {path}")
 
     previous_time_s: float | None = None
     frames = 0
@@ -546,7 +552,7 @@ async def recorder() -> None:
             if snap.get("link_ok") and isinstance(time_s, (int, float)) and time_s != previous_time_s:
                 if handle is None:
                     handle = path.open("w", encoding="utf-8")
-                    print("[recorder] telemetri akışı başladı, kayıt alınıyor")
+                    print("[recorder] telemetri akisi basladi, kayit aliniyor")
                 record = {
                     k: v
                     for k, v in snap.items()

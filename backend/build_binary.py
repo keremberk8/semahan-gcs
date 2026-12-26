@@ -8,6 +8,12 @@ from pathlib import Path
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     backend_dir = Path(__file__).resolve().parent
     cmd = [
         sys.executable,
@@ -44,10 +50,10 @@ def main() -> None:
         "telemetry",
         "semahan_backend_entry.py",
     ]
-    print("[build_binary] Çalıştırılıyor:", " ".join(cmd))
+    print("[build_binary] Running:", " ".join(cmd))
     subprocess.run(cmd, cwd=backend_dir, check=True)
     binary = backend_dir / "dist" / ("semahan-backend.exe" if sys.platform == "win32" else "semahan-backend")
-    print(f"[build_binary] Tamamlandı: {binary}")
+    print(f"[build_binary] Done: {binary}")
 
 
 if __name__ == "__main__":
