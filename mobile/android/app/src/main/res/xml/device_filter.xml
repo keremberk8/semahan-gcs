@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pixhawk / 3DR (0x26AC) -->
+    <usb-device vendor-id="9900" />
+    <!-- ArduPilot / ChibiOS / pid.codes (0x1209) -->
+    <usb-device vendor-id="4617" />
+    <!-- CubePilot / Hex (0x2DAE) -->
+    <usb-device vendor-id="11694" />
+    <!-- STMicroelectronics STM32 VCP (0x0483) -->
+    <usb-device vendor-id="1155" />
+    <!-- SiK Radio / Silicon Labs CP210x (0x10C4) -->
+    <usb-device vendor-id="4292" />
+    <!-- FTDI (0x0403) -->
+    <usb-device vendor-id="1027" />
+    <!-- QinHeng CH340 / CH341 (0x1A86) -->
+    <usb-device vendor-id="6790" />
+    <!-- Prolific PL2303 (0x067B) -->
+    <usb-device vendor-id="1659" />
+</resources>

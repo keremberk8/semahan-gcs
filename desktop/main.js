@@ -34,6 +34,7 @@ const MIME_TYPES = Object.freeze({
 let staticServer = null;
 let staticOrigin = null;
 let backendProcess = null;
+let backendMode = null;
 let mainWindow = null;
 let isCleaningUp = false;
 
@@ -265,10 +266,82 @@ function checkPythonCanRunUvicorn(bin, cwd) {
   });
 }
 
+function getEmbeddedBackendPath() {
+  const binName =
+    process.platform === "win32" ? "semahan-backend.exe" : "semahan-backend";
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, "backend-bin", binName);
+  }
+  return path.join(__dirname, "backend-bin", binName);
+}
+
+function spawnManagedBackend(command, args, options, mode) {
+  try {
+    const child = spawn(command, args, options);
+
+    child.on("error", () => {
+      if (backendProcess === child) {
+        backendProcess = null;
+        backendMode = null;
+      }
+    });
+    child.on("exit", () => {
+      if (backendProcess === child) {
+        backendProcess = null;
+        backendMode = null;
+      }
+    });
+
+    backendProcess = child;
+    backendMode = mode;
+    if (isCleaningUp) {
+      stopBackend();
+    }
+    return true;
+  } catch {
+    backendProcess = null;
+    backendMode = null;
+    return false;
+  }
+}
+
 async function startBackendIfNeeded() {
   const alreadyUp = await probeBackendHealth(800);
   if (alreadyUp || isCleaningUp) {
     return;
+  }
+
+  const binPath = getEmbeddedBackendPath();
+  if (fs.existsSync(binPath)) {
+    const recordingsDir = path.join(app.getPath("userData"), "recordings");
+    try {
+      fs.mkdirSync(recordingsDir, { recursive: true });
+    } catch {
+      // Allow backend to handle or report directory creation failures.
+    }
+    const started = spawnManagedBackend(
+      binPath,
+      [],
+      {
+        cwd: fs.existsSync(recordingsDir)
+          ? path.dirname(recordingsDir)
+          : path.dirname(binPath),
+        shell: false,
+        windowsHide: true,
+        stdio: "ignore",
+        detached: false,
+        env: {
+          ...process.env,
+          HOST: "0.0.0.0",
+          PORT: String(BACKEND_PORT),
+          SEMAHAN_RECORDINGS_DIR: recordingsDir,
+        },
+      },
+      "embedded"
+    );
+    if (started) {
+      return;
+    }
   }
 
   const backendDir = getBackendDir();
@@ -299,36 +372,18 @@ async function startBackendIfNeeded() {
     return;
   }
 
-  try {
-    const child = spawn(
-      chosenPython,
-      ["-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", String(BACKEND_PORT)],
-      {
-        cwd: backendDir,
-        stdio: "ignore",
-        windowsHide: true,
-        detached: false,
-      }
-    );
-
-    child.on("error", () => {
-      if (backendProcess === child) {
-        backendProcess = null;
-      }
-    });
-    child.on("exit", () => {
-      if (backendProcess === child) {
-        backendProcess = null;
-      }
-    });
-
-    backendProcess = child;
-    if (isCleaningUp) {
-      stopBackend();
-    }
-  } catch {
-    backendProcess = null;
-  }
+  spawnManagedBackend(
+    chosenPython,
+    ["-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", String(BACKEND_PORT)],
+    {
+      cwd: backendDir,
+      shell: false,
+      stdio: "ignore",
+      windowsHide: true,
+      detached: false,
+    },
+    "python"
+  );
 }
 
 function stopBackend() {
@@ -337,6 +392,7 @@ function stopBackend() {
   }
   const proc = backendProcess;
   backendProcess = null;
+  backendMode = null;
 
   try {
     if (proc.exitCode !== null || proc.signalCode !== null) {
@@ -396,7 +452,9 @@ function cleanupResources() {
 
 function showAboutDialog() {
   const backendStatus = backendProcess
-    ? "Yerel backend çalışıyor (127.0.0.1:8000)"
+    ? backendMode === "embedded"
+      ? "Gömülü backend çalışıyor (127.0.0.1:8000)"
+      : "Yerel Python backend çalışıyor (127.0.0.1:8000)"
     : "Harici / Tekrar Oynatma modu";
   dialog.showMessageBox(mainWindow || undefined, {
     type: "info",

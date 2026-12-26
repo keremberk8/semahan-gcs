@@ -1,7 +1,14 @@
 "use client";
 
 import { useRef } from "react";
-import { computeRouteStats, exportQgcWpl110, parseQgcWpl110 } from "../lib/geo";
+import {
+  computeRouteStats,
+  exportQgcWpl110,
+  generateLandingPattern,
+  generateSurveyGrid,
+  offsetToLatLon,
+  parseQgcWpl110,
+} from "../lib/geo";
 import type { MapPoint, PlannedWaypoint, WaypointCommandType } from "../lib/telemetry";
 
 type Props = {
@@ -10,6 +17,7 @@ type Props = {
   activeSeq: number | null;
   wpDistM?: number;
   home: MapPoint;
+  fencePolygon: MapPoint[];
   liveReady: boolean;
   uploading: boolean;
   downloading: boolean;
@@ -46,6 +54,7 @@ export default function MissionPanel({
   activeSeq,
   wpDistM,
   home,
+  fencePolygon,
   liveReady,
   uploading,
   downloading,
@@ -57,6 +66,40 @@ export default function MissionPanel({
 }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const stats = computeRouteStats(waypoints, 20);
+
+  function applySurveyGrid() {
+    const poly =
+      fencePolygon.length >= 3
+        ? fencePolygon
+        : [
+            offsetToLatLon(home, -150, -200),
+            offsetToLatLon(home, -150, 200),
+            offsetToLatLon(home, 150, 200),
+            offsetToLatLon(home, 150, -200),
+          ];
+    const grid = generateSurveyGrid(poly, 60, 95);
+    if (grid.length === 0) {
+      onFeedback({
+        tone: "err",
+        text: "Alan tarama rotası üretilemedi (poligon çok dar).",
+      });
+      return;
+    }
+    onChangeWaypoints(grid);
+    onFeedback({
+      tone: "ok",
+      text: `${grid.length} noktalı alan tarama (Grid, 60m) şablonu oluşturuldu.`,
+    });
+  }
+
+  function applyLandingPattern() {
+    const pattern = generateLandingPattern(home, 0, 80);
+    onChangeWaypoints(pattern);
+    onFeedback({
+      tone: "ok",
+      text: `${pattern.length} öğeli iniş yaklaşma deseni oluşturuldu.`,
+    });
+  }
 
   function updateWp(index: number, patch: Partial<PlannedWaypoint>) {
     onChangeWaypoints(
@@ -133,6 +176,23 @@ export default function MissionPanel({
               </button>
             )}
           </div>
+        </div>
+
+        <div className="mb-2 grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={applySurveyGrid}
+            className="rounded-md border border-cyan-500/35 bg-cyan-500/10 py-1.5 text-[10.5px] font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/20"
+          >
+            Alan Tarama (Grid)
+          </button>
+          <button
+            type="button"
+            onClick={applyLandingPattern}
+            className="rounded-md border border-rose-500/35 bg-rose-500/10 py-1.5 text-[10.5px] font-semibold text-rose-200 transition-colors hover:bg-rose-500/20"
+          >
+            İniş Deseni
+          </button>
         </div>
 
         {waypoints.length === 0 ? (

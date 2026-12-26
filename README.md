@@ -41,6 +41,18 @@
 - **Telemetri Dışa Aktarma:** `Grafik` sekmesinden tüm uçuş geçmişi (16 sütunlu standart şema) **CSV** veya **JSON** olarak indirilebilir.
 - **Klavye Kısayolları (Masaüstü):** `1`–`5` kokpit sekmeleri, `F` uçağa odaklan, `Space` tekrar modunda oynat/duraklat, `Ctrl+Shift+R` canlı bağlantıda Acil RTL onayı.
 
+### v1.1.0 Yenilikleri
+
+- **Gömülü Sıfır-Python Backend (Masaüstü):** Windows, Linux ve macOS kurulum paketleri PyInstaller ile derlenmiş bağımsız `semahan-backend` çalıştırılabilir dosyasını içerir; son kullanıcı bilgisayarında Python kurulumu gerektirmez (binary yoksa yerel Python/`uvicorn` yedek başlatıcısına düşer).
+- **Doğrudan Android USB-OTG Radyo Desteği:** Android APK (`UsbSerialMavlink`) üzerinden Pixhawk/Cube, SiK, CP210x, FTDI, CH340 ve PL2303 donanımlarına bilgisayarsız doğrudan USB-OTG MAVLink bağlantısı.
+- **Uçuş Kayıtları Seçici & Yerel Dosya Yükleme:** `TEKRAR` çubuğunda dahili demo veya backend `recordings/` listesinden seçim yapabilir ya da yerel `.json`/`.jsonl` uçuş kayıtlarını doğrudan tarayıcıda açabilirsiniz.
+- **Çokgen Uçuş Alanı (Polygon Geofence) & MAVLink Fence Yükleme:** Harita üzerinde dış uçuş alanı poligonu çizimi, anlık alan dışı ihlal uyarısı ve `MAV_MISSION_TYPE_FENCE` ile poligon + HSS yasaklı bölgelerini otopilota yükleme.
+- **Otopilot Parametre Editörü:** `Kontrol → Parametreler` alt sekmesinde `PARAM_REQUEST_LIST` ile parametre okuma, arama, kritik İHA filtresi ve `PARAM_SET` ile canlı güncelleme.
+- **Takım PIN Güvenlik Kilidi:** `Bağlantı` penceresinde `X-Team-Pin` başlığı (`hmac.compare_digest` doğrulaması) ile değiştirici ve kritik komut API uçlarını koruma.
+- **Sürüklenebilir Noktalar & Görev Şablonları:** Haritada sürükle-bırak waypoint düzenleme ve tek tıkla **Alan Tarama (Grid)** ile **İniş Deseni** oluşturma.
+- **Savaşan İHA / Yarışma Modülü:** `Yarışma` sekmesinde canlı rakip İHA radar tablosu (ve **Demo Rakip İHA'lar**), tek tıkla `GUIDED` takip, FPV/kamera üzerinde **4.0 sn kilitlenme hedef çerçevesi** ve **Kamikaze QR** bildirimi.
+- **Intel + Apple Silicon macOS Derlemeleri:** GitHub Actions üzerinde hem Apple Silicon (`macos-latest`) hem Intel (`macos-15-intel`) `.dmg` paketleri üretilir.
+
 ---
 
 ## Mimari
@@ -146,7 +158,7 @@ npm run lint && npm run build
 
 SEMAHAN GCS, gömülü web sunucusuyla **Windows (`.exe`)**, **Linux (`.AppImage`, `.deb`)** ve **macOS (`.dmg`)** üzerinde bağımsız masaüstü uygulaması olarak çalışır (`desktop/`).
 
-- **Otomatik Backend Başlatma:** Uygulama açılışta `http://127.0.0.1:8000/health` adresini yoklar. Backend çalışmıyorsa ve yerel `backend/` diziniyle Python/`uvicorn` (`backend/.venv` veya sistem Python'u) bulunuyorsa `uvicorn app:app --host 0.0.0.0 --port 8000` otomatik olarak arka planda başlatılır ve uygulama kapanırken temizce sonlandırılır. Python/`uvicorn` yoksa uygulama çökmek yerine `TEKRAR` veya uzak backend modunda açılır.
+- **Otomatik Backend Başlatma (Sıfır-Python):** Uygulama açılışta `http://127.0.0.1:8000/health` adresini yoklar. Backend çalışmıyorsa önce paket içindeki gömülü `backend-bin/semahan-backend` (Windows'ta `semahan-backend.exe`) çalıştırılabilir dosyasını `SEMAHAN_RECORDINGS_DIR` kullanıcı veri dizinine ayarlı olarak başlatır. Gömülü binary bulunmuyorsa yerel `backend/` diziniyle Python/`uvicorn` (`backend/.venv` veya sistem Python'u) yedek olarak başlatılır; ikisi de yoksa uygulama çökmek yerine `TEKRAR` veya uzak backend modunda açılır.
 - **Yerel Derleme ve Çalıştırma:**
   ```bash
   # 1. Önce statik web paketini (frontend/out) üretin
@@ -223,12 +235,12 @@ Web arayüzü `manifest.webmanifest` ve tam ekran (`standalone`) desteği içeri
 
 ## GitHub Actions Otomatik Kurulum Paketleri
 
-[`.github/workflows/build-apps.yml`](.github/workflows/build-apps.yml) iş akışı; `main` dalına push, pull request ve manuel tetiklemede (`workflow_dispatch`) backend testlerini (`pytest`), frontend lint/build işlemini, 3 işletim sistemi için masaüstü paketlerini (`windows-latest`, `ubuntu-latest`, `macos-latest`) ve Android debug APK derlemesini otomatik çalıştırır.
+[`.github/workflows/build-apps.yml`](.github/workflows/build-apps.yml) iş akışı; `main` dalına push, pull request ve manuel tetiklemede (`workflow_dispatch`) backend testlerini (`pytest`), frontend lint/build işlemini, PyInstaller ile gömülü backend derlemesini, masaüstü paketlerini (`windows-latest`, `ubuntu-latest`, Apple Silicon `macos-latest` ve Intel `macos-15-intel`) ve Android debug APK derlemesini (`SEMAHAN-GCS-android.apk`) otomatik çalıştırır.
 
 Bir sürüm etiketi (`v*`) gönderildiğinde kurulum paketleri (`.exe`, `.AppImage`, `.deb`, `.dmg` ve `.apk`) otomatik olarak **GitHub Releases** sayfasında yayınlanır:
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.1.0
+git push origin v1.1.0
 ```
 
 ---

@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import hmac
 import json
 import os
 import queue
+import re
+import sys
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -14,7 +17,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+os.environ.setdefault("MAVLINK20", "1")
+
+from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from pymavlink import mavutil
@@ -26,13 +31,60 @@ except ImportError:
 
 import commands
 import mission
+import params
 import telemetry
+from competition import CompetitionManager
 
 DEFAULT_CONN = os.environ.get("MAVLINK_CONN", "udpin:0.0.0.0:14550")
 DEFAULT_BAUD = int(os.environ.get("MAVLINK_BAUD", "57600"))
 HEARTBEAT_TIMEOUT_S = 3.0
-RECORDINGS_DIR = Path(__file__).parent / "recordings"
 RECORD_INTERVAL_S = 0.2
+_RECORDING_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.jsonl$")
+
+
+def _resolve_recordings_dir() -> Path:
+    env_dir = os.environ.get("SEMAHAN_RECORDINGS_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    if getattr(sys, "frozen", False):
+        return Path.home() / ".semahan-gcs" / "recordings"
+    return Path(__file__).parent / "recordings"
+
+
+RECORDINGS_DIR = _resolve_recordings_dir()
+
+_pin_lock = threading.Lock()
+_team_pin: str = os.environ.get("TEAM_PIN", "").strip()
+
+
+def _get_team_pin() -> str:
+    with _pin_lock:
+        return _team_pin
+
+
+def _set_team_pin(new_pin: str) -> None:
+    global _team_pin
+    with _pin_lock:
+        _team_pin = new_pin.strip()
+
+
+def require_pin(x_team_pin: str | None = Header(default=None)) -> None:
+    current = _get_team_pin()
+    if not current:
+        return
+    provided = x_team_pin or ""
+    if not provided or not hmac.compare_digest(provided.encode("utf-8"), current.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Geçersiz veya eksik Takım PIN'i.")
+
+
+def _resolve_recording_path(name: str) -> Path:
+    if not _RECORDING_NAME_RE.fullmatch(name):
+        raise HTTPException(status_code=400, detail="Geçersiz kayıt dosya adı.")
+    base_dir = RECORDINGS_DIR.resolve()
+    target = (base_dir / name).resolve()
+    if not target.is_relative_to(base_dir) or target.parent != base_dir:
+        raise HTTPException(status_code=400, detail="Geçersiz kayıt dosya yolu.")
+    return target
 
 TELEMETRY_TYPES = [
     "HEARTBEAT",
@@ -103,6 +155,53 @@ class GuidedGotoRequest(BaseModel):
     lat_deg: float = Field(ge=-90.0, le=90.0)
     lon_deg: float = Field(ge=-180.0, le=180.0)
     alt_m: float = Field(ge=0.0, le=5000.0)
+
+
+class PinUpdateRequest(BaseModel):
+    current_pin: str = ""
+    new_pin: str = ""
+
+
+class FenceVertex(BaseModel):
+    lat_deg: float = Field(ge=-90.0, le=90.0)
+    lon_deg: float = Field(ge=-180.0, le=180.0)
+
+
+class FenceExclusion(BaseModel):
+    lat_deg: float = Field(ge=-90.0, le=90.0)
+    lon_deg: float = Field(ge=-180.0, le=180.0)
+    radius_m: float = Field(gt=0.0, le=50000.0)
+
+
+class FenceRequest(BaseModel):
+    polygon: list[FenceVertex] = Field(default_factory=list)
+    exclusions: list[FenceExclusion] = Field(default_factory=list)
+
+
+class ParamSetRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=16)
+    value: float
+    param_type: int | None = None
+
+
+class CompetitionConfigRequest(BaseModel):
+    server_url: str = ""
+    team_number: int = Field(default=1, ge=1, le=9999)
+    enabled: bool = False
+
+
+class DemoRivalsRequest(BaseModel):
+    enabled: bool
+
+
+class LockEventRequest(BaseModel):
+    target_team_id: int = Field(ge=0, le=99999)
+    duration_s: float = Field(ge=0.0, le=3600.0)
+    autonomous: bool = True
+
+
+class QrEventRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
 
 
 class BridgeJob:
@@ -212,7 +311,8 @@ class MavlinkBridge:
             base["socket_open"] = self._socket_open
             base["last_error"] = self._last_error
             base["recent_messages"] = list(self._status_messages)[-15:]
-            return base
+        base["rivals"] = competition.get_rivals()
+        return base
 
     def _open_connection(self, conn_str: str, baud: int):
         kwargs: dict[str, Any] = {
@@ -426,11 +526,12 @@ class MavlinkBridge:
 
 
 bridge = MavlinkBridge(DEFAULT_CONN, DEFAULT_BAUD)
+competition = CompetitionManager()
 
 
 async def recorder() -> None:
     """Sadece canlı araç verisi akarken her farklı kareyi JSONL olarak kaydeder."""
-    RECORDINGS_DIR.mkdir(exist_ok=True)
+    RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     path = RECORDINGS_DIR / f"{stamp}-{os.getpid()}.jsonl"
     print(f"[recorder] hazır: {path}")
@@ -449,7 +550,7 @@ async def recorder() -> None:
                 record = {
                     k: v
                     for k, v in snap.items()
-                    if k not in ("recent_messages", "socket_open", "last_error")
+                    if k not in ("recent_messages", "socket_open", "last_error", "rivals")
                 }
                 handle.write(json.dumps(record, ensure_ascii=False) + "\n")
                 handle.flush()
@@ -529,14 +630,31 @@ async def connection_status() -> dict:
     return bridge.get_connection_status()
 
 
-@app.post("/connection/connect")
+@app.get("/security/status")
+async def security_status() -> dict:
+    return {"pin_enabled": bool(_get_team_pin())}
+
+
+@app.post("/security/pin")
+async def update_security_pin(req: PinUpdateRequest) -> dict:
+    current = _get_team_pin()
+    if current:
+        if not req.current_pin or not hmac.compare_digest(
+            req.current_pin.encode("utf-8"), current.encode("utf-8")
+        ):
+            raise HTTPException(status_code=401, detail="Geçersiz veya eksik Takım PIN'i.")
+    _set_team_pin(req.new_pin)
+    return {"ok": True, "pin_enabled": bool(_get_team_pin())}
+
+
+@app.post("/connection/connect", dependencies=[Depends(require_pin)])
 async def connect(req: ConnectionRequest) -> dict:
     bridge.request_connect(req.connection_str, req.baud)
     await asyncio.sleep(0.15)
     return {"ok": True, **bridge.get_connection_status()}
 
 
-@app.post("/connection/disconnect")
+@app.post("/connection/disconnect", dependencies=[Depends(require_pin)])
 async def disconnect() -> dict:
     bridge.request_disconnect()
     await asyncio.sleep(0.1)
@@ -560,7 +678,7 @@ async def telemetry_stream(ws: WebSocket) -> None:
         pass
 
 
-@app.post("/mission")
+@app.post("/mission", dependencies=[Depends(require_pin)])
 async def upload_mission(req: MissionRequest) -> dict:
     waypoints = [wp.model_dump(exclude_none=True) for wp in req.waypoints]
     count = await _run_job(
@@ -579,37 +697,154 @@ async def download_mission() -> dict:
     return {"ok": True, "waypoints": items}
 
 
-@app.delete("/mission")
+@app.delete("/mission", dependencies=[Depends(require_pin)])
 async def clear_mission() -> dict:
     await _run_job(lambda conn, meta: mission.clear(conn), timeout_s=10.0)
     return {"ok": True, "message": "Araçtaki görev temizlendi."}
 
 
-@app.post("/command/arm")
+@app.post("/fence", dependencies=[Depends(require_pin)])
+async def upload_fence(req: FenceRequest) -> dict:
+    polygon = [v.model_dump() for v in req.polygon]
+    exclusions = [e.model_dump() for e in req.exclusions]
+    count = await _run_job(
+        lambda conn, meta: mission.upload_fence(conn, polygon, exclusions),
+        timeout_s=15.0,
+    )
+    return {"ok": True, "count": count}
+
+
+@app.get("/params")
+async def list_params() -> dict:
+    items = await _run_job(lambda conn, meta: params.fetch_all(conn), timeout_s=15.0)
+    return {"ok": True, "params": items}
+
+
+@app.post("/params", dependencies=[Depends(require_pin)])
+async def update_param(req: ParamSetRequest) -> dict:
+    updated = await _run_job(
+        lambda conn, meta: params.set_param(conn, req.name, req.value, req.param_type),
+        timeout_s=10.0,
+    )
+    return {"ok": True, "param": updated}
+
+
+@app.get("/recordings")
+async def list_recordings() -> dict:
+    if not RECORDINGS_DIR.exists():
+        return {"recordings": []}
+    entries: list[tuple[float, dict]] = []
+    for path in RECORDINGS_DIR.iterdir():
+        if not path.is_file() or not _RECORDING_NAME_RE.fullmatch(path.name):
+            continue
+        stat = path.stat()
+        frame_count = 0
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    if line.strip():
+                        frame_count += 1
+        except OSError:
+            continue
+        entries.append((
+            stat.st_mtime,
+            {
+                "name": path.name,
+                "size_bytes": stat.st_size,
+                "modified_iso": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
+                "frame_count": frame_count,
+            },
+        ))
+    entries.sort(key=lambda item: item[0], reverse=True)
+    return {"recordings": [item[1] for item in entries]}
+
+
+@app.get("/recordings/{name}")
+async def get_recording(name: str) -> dict:
+    path = _resolve_recording_path(name)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Kayıt dosyası bulunamadı.")
+    frames: list[dict] = []
+    with path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                frames.append(json.loads(stripped))
+            except json.JSONDecodeError:
+                continue
+    return {"name": name, "frames": frames}
+
+
+@app.delete("/recordings/{name}", dependencies=[Depends(require_pin)])
+async def delete_recording(name: str) -> dict:
+    path = _resolve_recording_path(name)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Kayıt dosyası bulunamadı.")
+    path.unlink()
+    return {"ok": True, "deleted": name}
+
+
+@app.get("/competition/status")
+async def competition_status() -> dict:
+    return competition.get_status()
+
+
+@app.post("/competition/config", dependencies=[Depends(require_pin)])
+async def competition_config(req: CompetitionConfigRequest) -> dict:
+    return {
+        "ok": True,
+        **competition.configure(
+            server_url=req.server_url,
+            team_number=req.team_number,
+            enabled=req.enabled,
+        ),
+    }
+
+
+@app.post("/competition/demo-rivals", dependencies=[Depends(require_pin)])
+async def competition_demo_rivals(req: DemoRivalsRequest) -> dict:
+    return {"ok": True, **competition.set_demo_rivals(req.enabled)}
+
+
+@app.post("/competition/lock-event", dependencies=[Depends(require_pin)])
+async def competition_lock_event(req: LockEventRequest) -> dict:
+    event = competition.add_lock_event(req.target_team_id, req.duration_s, req.autonomous)
+    return {"ok": True, "event": event}
+
+
+@app.post("/competition/qr-event", dependencies=[Depends(require_pin)])
+async def competition_qr_event(req: QrEventRequest) -> dict:
+    event = competition.add_qr_event(req.text)
+    return {"ok": True, "event": event}
+
+
+@app.post("/command/arm", dependencies=[Depends(require_pin)])
 async def command_arm(req: ArmRequest) -> dict:
     return await _run_job(
         lambda conn, meta: commands.set_arm(conn, req.arm, force=req.force)
     )
 
 
-@app.post("/command/mode")
+@app.post("/command/mode", dependencies=[Depends(require_pin)])
 async def command_mode(req: ModeRequest) -> dict:
     return await _run_job(lambda conn, meta: commands.set_mode(conn, req.mode))
 
 
-@app.post("/command/rtl")
+@app.post("/command/rtl", dependencies=[Depends(require_pin)])
 async def command_rtl() -> dict:
     return await _run_job(lambda conn, meta: commands.trigger_rtl(conn))
 
 
-@app.post("/command/servo")
+@app.post("/command/servo", dependencies=[Depends(require_pin)])
 async def command_servo(req: ServoRequest) -> dict:
     return await _run_job(
         lambda conn, meta: commands.set_servo(conn, req.channel, req.pwm)
     )
 
 
-@app.post("/command/guided-goto")
+@app.post("/command/guided-goto", dependencies=[Depends(require_pin)])
 async def command_guided_goto(req: GuidedGotoRequest) -> dict:
     return await _run_job(
         lambda conn, meta: commands.guided_goto(conn, req.lat_deg, req.lon_deg, req.alt_m)

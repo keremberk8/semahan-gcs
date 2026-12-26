@@ -184,3 +184,8 @@ mobile/ios/App/Pods/
 *.exe
 *.dmg
 
+# PyInstaller & embedded backend binaries
+desktop/backend-bin/
+backend/dist/
+backend/build/
+backend/*.spec

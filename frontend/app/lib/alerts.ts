@@ -1,4 +1,5 @@
-import type { HssStatus, TelemetryFrame } from "./telemetry";
+import { pointInPolygon } from "./geo";
+import type { HssStatus, MapPoint, TelemetryFrame } from "./telemetry";
 
 export type AlertItem = {
   id: string;
@@ -10,7 +11,8 @@ export function evaluateAlerts(
   frame: TelemetryFrame | null,
   mode: "live" | "replay",
   wsConnected: boolean,
-  hssStatuses: HssStatus[]
+  hssStatuses: HssStatus[],
+  fencePolygon?: MapPoint[]
 ): AlertItem[] {
   const alerts: AlertItem[] = [];
 
@@ -88,6 +90,24 @@ export function evaluateAlerts(
         message: `HSS Yaklaşma: ${s.zone.name} sınırına ${s.clearance_m} m kaldı.`,
       });
     }
+  }
+
+  if (
+    fencePolygon &&
+    fencePolygon.length >= 3 &&
+    frame &&
+    frame.lat_deg !== undefined &&
+    frame.lon_deg !== undefined &&
+    Number.isFinite(frame.lat_deg) &&
+    Number.isFinite(frame.lon_deg) &&
+    !(frame.lat_deg === 0 && frame.lon_deg === 0) &&
+    !pointInPolygon({ lat_deg: frame.lat_deg, lon_deg: frame.lon_deg }, fencePolygon)
+  ) {
+    alerts.push({
+      id: "fence-breach",
+      severity: "critical",
+      message: "UÇUŞ ALANI DIŞINA ÇIKILDI!",
+    });
   }
 
   return alerts;

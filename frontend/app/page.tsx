@@ -3,11 +3,13 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ArtificialHorizon from "./components/ArtificialHorizon";
+import CompetitionPanel from "./components/CompetitionPanel";
 import ConfirmDialog from "./components/ConfirmDialog";
 import ConnectionDialog from "./components/ConnectionDialog";
 import type { MapClickMode } from "./components/FlightMap";
 import GeofencePanel from "./components/GeofencePanel";
 import MissionPanel from "./components/MissionPanel";
+import ParamsPanel from "./components/ParamsPanel";
 import PayloadReleasePanel from "./components/PayloadReleasePanel";
 import PreflightChecklist, {
   evaluatePreflightChecks,
@@ -18,6 +20,7 @@ import VehicleControlPanel from "./components/VehicleControlPanel";
 import VideoStreamPanel from "./components/VideoStreamPanel";
 import { evaluateAlerts, playAlertBeep } from "./lib/alerts";
 import {
+  apiFetch,
   DEFAULT_HOME,
   getBackendHttpUrl,
   getBackendWsUrl,
@@ -28,13 +31,31 @@ import {
   downloadTelemetryJson,
 } from "./lib/exportTelemetry";
 import { checkHssZones, haversineDistanceM, offsetToLatLon } from "./lib/geo";
+import {
+  addUsbDataListener,
+  ARDUPILOT_PLANE_MODES,
+  connectUsb,
+  disconnectUsb,
+  encodeCommandLong,
+  encodeGcsHeartbeat,
+  encodeSetMode,
+  MAV_CMD_COMPONENT_ARM_DISARM,
+  MAV_CMD_DO_SET_SERVO,
+  MAV_CMD_NAV_RETURN_TO_LAUNCH,
+  MavlinkParser,
+  writeUsb,
+} from "./lib/mavlinkWeb";
 import { solveRelease, type ReleaseInputs } from "./lib/release";
 import { loadReplay, replayDuration } from "./lib/replay";
 import type {
   ConnectionStatus,
   HssZone,
+  LockEvent,
   MapPoint,
   PlannedWaypoint,
+  QrEvent,
+  RecordingInfo,
+  RivalUav,
   StatusMessage,
   TelemetryFrame,
 } from "./lib/telemetry";
@@ -47,13 +68,28 @@ const CHART_WINDOW_S = 120;
 const DEFAULT_WP_ALT_M = 95;
 const HSS_STORAGE_KEY = "semahan_hss_zones";
 const WAYPOINTS_STORAGE_KEY = "semahan_waypoints";
+const FENCE_STORAGE_KEY = "semahan_fence_polygon";
 const MAX_LIVE_EXPORT_FRAMES = 18000;
 
 type Mode = "live" | "replay";
 type MobilePane = "map" | "split" | "cockpit";
-type SidebarTab = "control" | "mission" | "payload" | "hss" | "charts";
+type SidebarTab =
+  | "control"
+  | "mission"
+  | "payload"
+  | "hss"
+  | "competition"
+  | "charts";
+type ControlSubTab = "control" | "params";
 
-const TAB_KEYS: SidebarTab[] = ["control", "mission", "payload", "hss", "charts"];
+const TAB_KEYS: SidebarTab[] = [
+  "control",
+  "mission",
+  "payload",
+  "hss",
+  "competition",
+  "charts",
+];
 
 type ViewState = {
   frame: TelemetryFrame | null;
@@ -70,6 +106,76 @@ type PendingConfirm = {
 } | null;
 
 const EMPTY_VIEW: ViewState = { frame: null, history: [], track: [] };
+
+function makeLocalDemoRivals(tSec: number): RivalUav[] {
+  const origin: MapPoint = {
+    lat_deg: DEFAULT_HOME.latitude,
+    lon_deg: DEFAULT_HOME.longitude,
+  };
+  const specs = [
+    { team_id: 12, rN: 260, rE: 340, omega: 0.08, phase: 0, alt: 95, spd: 22 },
+    { team_id: 27, rN: 410, rE: 240, omega: -0.06, phase: 2.1, alt: 112, spd: 24 },
+    { team_id: 44, rN: 190, rE: 460, omega: 0.055, phase: 4.2, alt: 82, spd: 19 },
+  ];
+  return specs.map((s) => {
+    const a = s.phase + tSec * s.omega;
+    const north = Math.sin(a) * s.rN;
+    const east = Math.cos(a) * s.rE;
+    const dNorth = Math.cos(a) * s.rN * s.omega;
+    const dEast = -Math.sin(a) * s.rE * s.omega;
+    const pt = offsetToLatLon(origin, north, east);
+    const hdg = ((Math.atan2(dEast, dNorth) * 180) / Math.PI + 360) % 360;
+    return {
+      team_id: s.team_id,
+      lat_deg: pt.lat_deg,
+      lon_deg: pt.lon_deg,
+      alt_m: s.alt + Math.sin(a * 2) * 4,
+      hdg_deg: Math.round(hdg),
+      speed_mps: s.spd,
+      time_diff_ms: 80 + (s.team_id % 40),
+    };
+  });
+}
+
+function parseReplayFileText(text: string): TelemetryFrame[] {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    throw new Error("Kayıt dosyası boş.");
+  }
+  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed as TelemetryFrame[];
+      }
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        Array.isArray((parsed as { frames?: unknown }).frames)
+      ) {
+        const list = (parsed as { frames: TelemetryFrame[] }).frames;
+        if (list.length > 0) return list;
+      }
+    } catch {
+      // JSONL olarak dene
+    }
+  }
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const frames: TelemetryFrame[] = [];
+  for (const line of lines) {
+    const obj = JSON.parse(line) as TelemetryFrame;
+    if (obj && typeof obj === "object" && typeof obj.time_s === "number") {
+      frames.push(obj);
+    }
+  }
+  if (frames.length === 0) {
+    throw new Error("Dosyada geçerli telemetri karesi bulunamadı.");
+  }
+  return frames;
+}
 
 function isValidGpsCoord(lat?: number, lon?: number): boolean {
   return (
@@ -159,20 +265,30 @@ export default function Home() {
   const [mode, setMode] = useState<Mode>("live");
   const [mobilePane, setMobilePane] = useState<MobilePane>("split");
   const [activeTab, setActiveTab] = useState<SidebarTab>("control");
+  const [controlSubTab, setControlSubTab] = useState<ControlSubTab>("control");
   const [backendVersion, setBackendVersion] = useState(0);
+  const [backendSeenReachable, setBackendSeenReachable] = useState(false);
   const [liveView, setLiveView] = useState<ViewState>(EMPTY_VIEW);
   const [wsConnected, setWsConnected] = useState(false);
   const [connStatus, setConnStatus] = useState<ConnectionStatus | null>(null);
   const [statusMessages, setStatusMessages] = useState<StatusMessage[]>([]);
 
+  // Android Capacitor USB-OTG doğrudan MAVLink modu
+  const [usbConnected, setUsbConnected] = useState(false);
+  const [usbLinkOk, setUsbLinkOk] = useState(false);
+  const [usbInfo, setUsbInfo] = useState<string | null>(null);
+
   const [frames, setFrames] = useState<TelemetryFrame[]>([]);
   const [replayError, setReplayError] = useState<string | null>(null);
+  const [replaySource, setReplaySource] = useState<string>("__demo__");
+  const [recordings, setRecordings] = useState<RecordingInfo[]>([]);
   const [index, setIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
 
   const [clickMode, setClickMode] = useState<MapClickMode>("waypoint");
   const [waypoints, setWaypoints] = useState<PlannedWaypoint[]>([]);
+  const [fencePolygon, setFencePolygon] = useState<MapPoint[]>([]);
   const [uploading, setUploading] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [missionFeedback, setMissionFeedback] = useState<{
@@ -186,6 +302,20 @@ export default function Home() {
     text: string;
   } | null>(null);
   const [commandBusy, setCommandBusy] = useState(false);
+
+  // Savaşan İHA / Yarışma durumu
+  const [compServerUrl, setCompServerUrl] = useState("");
+  const [compTeamNumber, setCompTeamNumber] = useState(1);
+  const [compDemoBackend, setCompDemoBackend] = useState(false);
+  const [compDemoLocal, setCompDemoLocal] = useState(false);
+  const [compLockEvents, setCompLockEvents] = useState<LockEvent[]>([]);
+  const [compQrEvents, setCompQrEvents] = useState<QrEvent[]>([]);
+  const [localDemoTick, setLocalDemoTick] = useState(0);
+  const [selectedTargetTeamId, setSelectedTargetTeamId] = useState<number | null>(
+    null
+  );
+  const [lockElapsedS, setLockElapsedS] = useState(0);
+  const [lockRunning, setLockRunning] = useState(false);
 
   const [target, setTarget] = useState<MapPoint | null>(null);
   const [release, setRelease] = useState<ReleaseInputs>({
@@ -216,8 +346,22 @@ export default function Home() {
 
   const lastBeepRef = useRef<number>(0);
   const liveFramesRef = useRef<TelemetryFrame[]>([]);
+  const replayFileInputRef = useRef<HTMLInputElement>(null);
 
-  // HSS ve görev planını localStorage'dan hidrasyon sonrası güvenli şekilde yükle.
+  const usbParserRef = useRef<MavlinkParser | null>(null);
+  const usbListenerRef = useRef<{ remove: () => Promise<void> } | null>(null);
+  const usbHbTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const usbWatchdogRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const usbLastHbRef = useRef<number>(0);
+  const usbSysIdRef = useRef<number>(1);
+  const usbCompIdRef = useRef<number>(1);
+  const usbFrameRef = useRef<TelemetryFrame>({ schema: 2, time_s: 0, alt_m: 0 });
+  const usbStatusMsgsRef = useRef<StatusMessage[]>([]);
+
+  const lockStartMsRef = useRef<number>(0);
+  const lockLoggedRef = useRef<boolean>(false);
+
+  // HSS, görev planı ve poligon fence'i localStorage'dan hidrasyon sonrası yükle.
   useEffect(() => {
     let cancelled = false;
     const id = setTimeout(() => {
@@ -257,6 +401,20 @@ export default function Home() {
             setWaypoints(validWps);
           }
         }
+        const rawFence = window.localStorage.getItem(FENCE_STORAGE_KEY);
+        if (rawFence) {
+          const parsedFence: unknown = JSON.parse(rawFence);
+          if (Array.isArray(parsedFence)) {
+            const validFence = parsedFence.filter(
+              (item): item is MapPoint =>
+                Boolean(item) &&
+                typeof item === "object" &&
+                Number.isFinite((item as MapPoint).lat_deg) &&
+                Number.isFinite((item as MapPoint).lon_deg)
+            );
+            setFencePolygon(validFence);
+          }
+        }
       } catch {
         // localStorage erişilemiyorsa varsayılan boş listelerle devam et
       } finally {
@@ -290,6 +448,152 @@ export default function Home() {
     }
   }, [waypoints, storageReady]);
 
+  useEffect(() => {
+    if (!storageReady) return;
+    try {
+      window.localStorage.setItem(
+        FENCE_STORAGE_KEY,
+        JSON.stringify(fencePolygon)
+      );
+    } catch {
+      // Depolama kotası veya gizli mod hatalarını sessizce geç
+    }
+  }, [fencePolygon, storageReady]);
+
+  // USB-OTG temizlik fonksiyonu
+  const teardownUsb = useCallback(async () => {
+    if (usbHbTimerRef.current) {
+      clearInterval(usbHbTimerRef.current);
+      usbHbTimerRef.current = null;
+    }
+    if (usbWatchdogRef.current) {
+      clearInterval(usbWatchdogRef.current);
+      usbWatchdogRef.current = null;
+    }
+    if (usbListenerRef.current) {
+      await usbListenerRef.current.remove().catch(() => {});
+      usbListenerRef.current = null;
+    }
+    await disconnectUsb().catch(() => {});
+    usbParserRef.current = null;
+    setUsbConnected(false);
+    setUsbLinkOk(false);
+    setUsbInfo(null);
+  }, []);
+
+  const connectUsbMode = useCallback(
+    async (deviceId: number | undefined, baudRate: number) => {
+      await teardownUsb();
+      const res = await connectUsb(deviceId, baudRate);
+      if (!res?.ok) {
+        throw new Error("USB-OTG cihazı açılamadı.");
+      }
+      const parser = new MavlinkParser();
+      usbParserRef.current = parser;
+      usbLastHbRef.current = 0;
+      usbFrameRef.current = {
+        schema: 2,
+        time_s: 0,
+        alt_m: 0,
+        link_ok: false,
+        connection_str: `USB-OTG ${baudRate} bps`,
+      };
+      usbStatusMsgsRef.current = [];
+      liveFramesRef.current = [];
+      setLiveView(EMPTY_VIEW);
+      setLiveFrameCount(0);
+      setLiveAutoHome(null);
+      setCustomHomePoint(null);
+      setStatusMessages([]);
+      setMode("live");
+      setUsbConnected(true);
+      setUsbLinkOk(false);
+      setUsbInfo(
+        `${res.deviceName ?? "USB Seri"} · ${res.driver ?? "Seri"} · ${res.baudRate ?? baudRate} bps`
+      );
+
+      const handle = await addUsbDataListener((bytes) => {
+        const activeParser = usbParserRef.current;
+        if (!activeParser) return;
+        const packets = activeParser.feed(bytes);
+        let dirty = false;
+        for (const pkt of packets) {
+          if (pkt.isVehicleHeartbeat) {
+            usbSysIdRef.current = pkt.sysId;
+            usbCompIdRef.current = pkt.compId;
+            usbLastHbRef.current = Date.now();
+            setUsbLinkOk(true);
+          }
+          if (pkt.telemetry) {
+            usbFrameRef.current = {
+              ...usbFrameRef.current,
+              ...pkt.telemetry,
+              link_ok: Date.now() - usbLastHbRef.current < 3000,
+              heartbeat_age_s: usbLastHbRef.current
+                ? (Date.now() - usbLastHbRef.current) / 1000
+                : null,
+            };
+            dirty = true;
+          }
+          if (pkt.statusMessage) {
+            usbStatusMsgsRef.current = [
+              pkt.statusMessage,
+              ...usbStatusMsgsRef.current,
+            ].slice(0, 50);
+            setStatusMessages(usbStatusMsgsRef.current);
+          }
+        }
+        if (dirty) {
+          const snapshot: TelemetryFrame = { ...usbFrameRef.current };
+          setLiveView((v) => appendFrame(v, snapshot));
+          if (isValidGpsCoord(snapshot.lat_deg, snapshot.lon_deg)) {
+            setLiveAutoHome((prev) =>
+              prev ?? { lat_deg: snapshot.lat_deg!, lon_deg: snapshot.lon_deg! }
+            );
+          }
+          const buf = liveFramesRef.current;
+          buf.push(snapshot);
+          if (buf.length > MAX_LIVE_EXPORT_FRAMES) {
+            buf.splice(0, buf.length - MAX_LIVE_EXPORT_FRAMES);
+          }
+          setLiveFrameCount(buf.length);
+        }
+      });
+      usbListenerRef.current = handle;
+
+      // 1 Hz GCS HEARTBEAT
+      void writeUsb(encodeGcsHeartbeat()).catch(() => {});
+      usbHbTimerRef.current = setInterval(() => {
+        void writeUsb(encodeGcsHeartbeat()).catch(() => {});
+      }, 1000);
+
+      // 3s Heartbeat zaman aşımı izleyici
+      usbWatchdogRef.current = setInterval(() => {
+        const last = usbLastHbRef.current;
+        const ok = last > 0 && Date.now() - last < 3000;
+        setUsbLinkOk(ok);
+        const ageS = last > 0 ? (Date.now() - last) / 1000 : null;
+        usbFrameRef.current = {
+          ...usbFrameRef.current,
+          link_ok: ok,
+          heartbeat_age_s: ageS,
+        };
+        setLiveView((v) =>
+          v.frame ? { ...v, frame: { ...v.frame, link_ok: ok, heartbeat_age_s: ageS } } : v
+        );
+      }, 500);
+    },
+    [teardownUsb]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (usbHbTimerRef.current) clearInterval(usbHbTimerRef.current);
+      if (usbWatchdogRef.current) clearInterval(usbWatchdogRef.current);
+      void usbListenerRef.current?.remove().catch(() => {});
+    };
+  }, []);
+
   // Localhost dışındaki deploy ortamlarında (özel backend kayıtlı değilse) doğrudan TEKRAR modunda başla.
   useEffect(() => {
     const local = ["localhost", "127.0.0.1", "[::1]"].includes(
@@ -304,9 +608,9 @@ export default function Home() {
     }
   }, []);
 
-  // Canlı WebSocket bağlantısı (Tekrar modunda backend'e hiç istek atılmaz)
+  // Canlı WebSocket bağlantısı (Tekrar veya doğrudan USB-OTG modunda açılmaz)
   useEffect(() => {
-    if (mode !== "live") return;
+    if (mode !== "live" || usbConnected) return;
 
     let ws: WebSocket | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -314,7 +618,10 @@ export default function Home() {
 
     function connect() {
       ws = new WebSocket(getBackendWsUrl());
-      ws.onopen = () => setWsConnected(true);
+      ws.onopen = () => {
+        setWsConnected(true);
+        setBackendSeenReachable(true);
+      };
       ws.onmessage = (event) => {
         const f: TelemetryFrame = JSON.parse(event.data);
         setLiveView((v) => appendFrame(v, f));
@@ -348,15 +655,56 @@ export default function Home() {
       clearTimeout(retry);
       ws?.close();
     };
-  }, [mode, backendVersion]);
+  }, [mode, usbConnected, backendVersion]);
+
+  const refreshCompetitionStatus = useCallback(async () => {
+    try {
+      const res = await apiFetch("/competition/status");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (typeof data?.server_url === "string") setCompServerUrl(data.server_url);
+      if (typeof data?.team_number === "number") setCompTeamNumber(data.team_number);
+      setCompDemoBackend(Boolean(data?.demo_rivals_enabled));
+      if (Array.isArray(data?.lock_events)) setCompLockEvents(data.lock_events);
+      if (Array.isArray(data?.qr_events)) setCompQrEvents(data.qr_events);
+    } catch {
+      // backend kapalı olabilir
+    }
+  }, []);
+
+  const refreshRecordings = useCallback(async () => {
+    try {
+      const res = await apiFetch("/recordings");
+      if (!res.ok) return;
+      const data = await res.json();
+      const list: RecordingInfo[] = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.recordings)
+          ? data.recordings
+          : [];
+      setRecordings(list);
+    } catch {
+      // backend kapalı olabilir
+    }
+  }, []);
+
+  // Backend erişilebilir olduğunda kayıt listesini ve yarışma durumunu çek
+  useEffect(() => {
+    if (!wsConnected) return;
+    const id = setTimeout(() => {
+      void refreshRecordings();
+      void refreshCompetitionStatus();
+    }, 0);
+    return () => clearTimeout(id);
+  }, [wsConnected, backendVersion, refreshRecordings, refreshCompetitionStatus]);
 
   // Canlı modda bağlantı meta verilerini (available_modes, system_id vb.) periyodik güncelle
   useEffect(() => {
-    if (mode !== "live" || !wsConnected) return;
+    if (mode !== "live" || !wsConnected || usbConnected) return;
     let cancelled = false;
     const load = async () => {
       try {
-        const res = await fetch(`${getBackendHttpUrl()}/connection/status`);
+        const res = await apiFetch("/connection/status");
         if (res.ok && !cancelled) {
           setConnStatus((await res.json()) as ConnectionStatus);
         }
@@ -370,11 +718,59 @@ export default function Home() {
       cancelled = true;
       clearInterval(id);
     };
-  }, [mode, wsConnected, backendVersion]);
+  }, [mode, wsConnected, usbConnected, backendVersion]);
 
-  // Tekrar modunda flight.json yükle
+  // Yerel demo rakip animasyon sayacı (offline Replay/demo modunda)
   useEffect(() => {
-    if (mode !== "replay" || frames.length > 0) return;
+    if (!compDemoLocal) return;
+    const id = setInterval(() => setLocalDemoTick((t) => t + 0.25), 250);
+    return () => clearInterval(id);
+  }, [compDemoLocal]);
+
+  // 4.0s Kilitlenme sayacı ve otomatik lock-event kaydı
+  useEffect(() => {
+    if (!lockRunning) return;
+    const id = setInterval(() => {
+      const elapsed = Math.min(4.0, (Date.now() - lockStartMsRef.current) / 1000);
+      setLockElapsedS(elapsed);
+      if (elapsed >= 4.0 && !lockLoggedRef.current) {
+        lockLoggedRef.current = true;
+        setLockRunning(false);
+        const targetId = selectedTargetTeamId ?? 0;
+        if (wsConnected) {
+          void apiFetch("/competition/lock-event", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              target_team_id: targetId,
+              duration_s: 4.0,
+              autonomous: true,
+            }),
+          })
+            .then((r) => (r.ok ? refreshCompetitionStatus() : null))
+            .catch(() => {});
+        } else {
+          setCompLockEvents((prev) =>
+            [
+              {
+                id: Date.now(),
+                time_iso: new Date().toISOString(),
+                target_team_id: targetId,
+                duration_s: 4.0,
+                autonomous: true,
+              },
+              ...prev,
+            ].slice(0, 50)
+          );
+        }
+      }
+    }, 100);
+    return () => clearInterval(id);
+  }, [lockRunning, selectedTargetTeamId, wsConnected, refreshCompetitionStatus]);
+
+  // Tekrar modunda dahili flight.json yükle
+  useEffect(() => {
+    if (mode !== "replay" || replaySource !== "__demo__" || frames.length > 0) return;
     let cancelled = false;
     loadReplay()
       .then((f) => {
@@ -388,7 +784,7 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, [mode, frames.length]);
+  }, [mode, replaySource, frames.length]);
 
   const replayView = useMemo(
     () =>
@@ -400,7 +796,22 @@ export default function Home() {
 
   const view = mode === "replay" ? replayView : liveView;
   const frame = view.frame;
-  const liveReady = mode === "live" && wsConnected && Boolean(frame?.link_ok);
+  const backendLiveReady =
+    mode === "live" && !usbConnected && wsConnected && Boolean(frame?.link_ok);
+  const liveReady =
+    mode === "live" &&
+    (usbConnected ? usbLinkOk : wsConnected && Boolean(frame?.link_ok));
+  const activeConnected = usbConnected ? usbLinkOk : wsConnected;
+
+  const displayedRivals = useMemo<RivalUav[]>(() => {
+    if (Array.isArray(frame?.rivals) && frame.rivals.length > 0) {
+      return frame.rivals;
+    }
+    if (compDemoLocal) {
+      return makeLocalDemoRivals(localDemoTick);
+    }
+    return [];
+  }, [frame, compDemoLocal, localDemoTick]);
 
   useEffect(() => {
     if (mode !== "replay" || !playing || frames.length === 0) return;
@@ -465,13 +876,13 @@ export default function Home() {
   );
 
   const preflightAuto = useMemo(
-    () => evaluatePreflightChecks(frame, mode, wsConnected, hssStatuses),
-    [frame, mode, wsConnected, hssStatuses]
+    () => evaluatePreflightChecks(frame, mode, activeConnected, hssStatuses),
+    [frame, mode, activeConnected, hssStatuses]
   );
 
   const alerts = useMemo(
-    () => evaluateAlerts(frame, mode, wsConnected, hssStatuses),
-    [frame, mode, wsConnected, hssStatuses]
+    () => evaluateAlerts(frame, mode, activeConnected, hssStatuses, fencePolygon),
+    [frame, mode, activeConnected, hssStatuses, fencePolygon]
   );
 
   useEffect(() => {
@@ -486,11 +897,69 @@ export default function Home() {
   }, [alerts, soundEnabled]);
 
   const postCommand = useCallback(
-    async (endpoint: string, body?: object, successFallback = "Komut uygulandı.") => {
+    async (
+      endpoint: string,
+      body?: Record<string, unknown>,
+      successFallback = "Komut uygulandı."
+    ) => {
       setCommandBusy(true);
       setCommandFeedback(null);
       try {
-        const res = await fetch(`${getBackendHttpUrl()}${endpoint}`, {
+        if (usbConnected) {
+          const sys = usbSysIdRef.current;
+          const comp = usbCompIdRef.current;
+          if (endpoint === "/command/arm") {
+            const arm = Boolean(body?.arm);
+            await writeUsb(
+              encodeCommandLong(sys, comp, MAV_CMD_COMPONENT_ARM_DISARM, [
+                arm ? 1 : 0,
+              ])
+            );
+            setCommandFeedback({
+              tone: "ok",
+              text: `USB-OTG üzerinden ${arm ? "ARM" : "DISARM"} komutu gönderildi.`,
+            });
+            return;
+          }
+          if (endpoint === "/command/rtl") {
+            await writeUsb(
+              encodeCommandLong(sys, comp, MAV_CMD_NAV_RETURN_TO_LAUNCH, [])
+            );
+            setCommandFeedback({
+              tone: "ok",
+              text: "USB-OTG üzerinden RTL komutu gönderildi.",
+            });
+            return;
+          }
+          if (endpoint === "/command/mode") {
+            const modeName = String(body?.mode ?? "").toUpperCase();
+            const customMode = ARDUPILOT_PLANE_MODES[modeName];
+            if (customMode === undefined) {
+              throw new Error(`USB-OTG ArduPlane mod haritasında '${modeName}' yok.`);
+            }
+            await writeUsb(encodeSetMode(sys, customMode));
+            setCommandFeedback({
+              tone: "ok",
+              text: `USB-OTG üzerinden mod ${modeName} gönderildi.`,
+            });
+            return;
+          }
+          if (endpoint === "/command/servo") {
+            const channel = Number(body?.channel ?? 9);
+            const pwm = Number(body?.pwm ?? 1900);
+            await writeUsb(
+              encodeCommandLong(sys, comp, MAV_CMD_DO_SET_SERVO, [channel, pwm])
+            );
+            setCommandFeedback({
+              tone: "ok",
+              text: `USB-OTG CH${channel} → ${pwm} µs gönderildi.`,
+            });
+            return;
+          }
+          throw new Error("Bu komut doğrudan USB-OTG modunda desteklenmiyor.");
+        }
+
+        const res = await apiFetch(endpoint, {
           method: "POST",
           headers: body ? { "Content-Type": "application/json" } : undefined,
           body: body ? JSON.stringify(body) : undefined,
@@ -514,7 +983,7 @@ export default function Home() {
         setCommandBusy(false);
       }
     },
-    []
+    [usbConnected]
   );
 
   const requestRtl = useCallback(() => {
@@ -532,13 +1001,13 @@ export default function Home() {
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (document.querySelector("dialog[open]")) return;
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
       if (
         tag === "INPUT" ||
         tag === "SELECT" ||
         tag === "TEXTAREA" ||
-        target?.isContentEditable
+        targetEl?.isContentEditable
       ) {
         return;
       }
@@ -553,7 +1022,7 @@ export default function Home() {
 
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-      if (e.key >= "1" && e.key <= "5") {
+      if (e.key >= "1" && e.key <= "6") {
         const nextTab = TAB_KEYS[Number(e.key) - 1];
         if (nextTab) {
           setActiveTab(nextTab);
@@ -595,10 +1064,102 @@ export default function Home() {
     if (next === "replay") {
       setWsConnected(false);
       setStatusMessages([]);
+      if (backendSeenReachable) {
+        void refreshRecordings();
+      }
     }
   }
 
+  async function handleSelectReplaySource(value: string) {
+    setReplaySource(value);
+    setPlaying(false);
+    setIndex(0);
+    setReplayError(null);
+    if (value === "__demo__") {
+      setFrames([]);
+      try {
+        const demo = await loadReplay();
+        setFrames(demo);
+      } catch (err) {
+        setReplayError(err instanceof Error ? err.message : "Demo yüklenemedi.");
+      }
+      return;
+    }
+    if (value === "__local__") return;
+    try {
+      const res = await apiFetch(`/recordings/${encodeURIComponent(value)}`);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(
+          typeof data?.detail === "string" ? data.detail : `HTTP ${res.status}`
+        );
+      }
+      const list = Array.isArray(data?.frames) ? (data.frames as TelemetryFrame[]) : [];
+      if (list.length === 0) {
+        throw new Error("Kayıt dosyası boş.");
+      }
+      setFrames(list);
+      setPlaying(true);
+    } catch (err) {
+      setReplayError(
+        err instanceof Error ? err.message : "Backend kaydı yüklenemedi."
+      );
+    }
+  }
+
+  async function handleOpenLocalReplayFile(file: File | undefined) {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const loaded = parseReplayFileText(text);
+      setReplaySource("__local__");
+      setFrames(loaded);
+      setIndex(0);
+      setReplayError(null);
+      setPlaying(true);
+    } catch (err) {
+      setReplayError(
+        err instanceof Error ? err.message : "Yerel kayıt dosyası okunamadı."
+      );
+    } finally {
+      if (replayFileInputRef.current) replayFileInputRef.current.value = "";
+    }
+  }
+
+  async function handleToggleDemoRivals(next: boolean) {
+    if (wsConnected) {
+      try {
+        const res = await apiFetch("/competition/demo-rivals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: next }),
+        });
+        if (res.ok) {
+          setCompDemoBackend(next);
+          setCompDemoLocal(false);
+          void refreshCompetitionStatus();
+          return;
+        }
+      } catch {
+        // offline fallback'a düş
+      }
+    }
+    setCompDemoLocal(next);
+    setCompDemoBackend(false);
+  }
+
+  function handleMoveWaypoint(idx: number, lat_deg: number, lon_deg: number) {
+    setWaypoints((prev) =>
+      prev.map((wp, i) => (i === idx ? { ...wp, lat_deg, lon_deg } : wp))
+    );
+    setMissionFeedback(null);
+  }
+
   function handleMapClick(lat_deg: number, lon_deg: number) {
+    if (clickMode === "fence") {
+      setFencePolygon((prev) => [...prev, { lat_deg, lon_deg }]);
+      return;
+    }
     if (clickMode === "target") {
       setTarget({ lat_deg, lon_deg });
       setClickMode("waypoint");
@@ -623,7 +1184,7 @@ export default function Home() {
     if (clickMode === "guided") {
       setGuidedTarget({ lat_deg, lon_deg });
       setClickMode("waypoint");
-      if (liveReady) {
+      if (backendLiveReady) {
         void postCommand("/command/guided-goto", {
           lat_deg,
           lon_deg,
@@ -632,7 +1193,7 @@ export default function Home() {
       } else {
         setCommandFeedback({
           tone: "err",
-          text: "GUIDED hedef göndermek için canlı araç bağlantısı gerekir.",
+          text: "GUIDED hedef göndermek için backend üzerinden canlı araç bağlantısı gerekir.",
         });
       }
       return;
@@ -667,7 +1228,7 @@ export default function Home() {
     setUploading(true);
     setMissionFeedback(null);
     try {
-      const res = await fetch(`${getBackendHttpUrl()}/mission`, {
+      const res = await apiFetch("/mission", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ waypoints }),
@@ -696,7 +1257,7 @@ export default function Home() {
     setDownloading(true);
     setMissionFeedback(null);
     try {
-      const res = await fetch(`${getBackendHttpUrl()}/mission`);
+      const res = await apiFetch("/mission");
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         throw new Error(
@@ -722,7 +1283,7 @@ export default function Home() {
   async function clearVehicleMission() {
     setMissionFeedback(null);
     try {
-      const res = await fetch(`${getBackendHttpUrl()}/mission`, {
+      const res = await apiFetch("/mission", {
         method: "DELETE",
       });
       const data = await res.json().catch(() => null);
@@ -788,29 +1349,41 @@ export default function Home() {
   const linkLabel =
     mode === "replay"
       ? "TEKRAR"
-      : !wsConnected
-        ? "SUNUCU YOK"
-        : frame?.link_ok
-          ? "BAĞLI"
-          : "SİNYAL YOK";
+      : usbConnected
+        ? usbLinkOk
+          ? "USB-OTG"
+          : "USB BEKLİYOR"
+        : !wsConnected
+          ? "SUNUCU YOK"
+          : frame?.link_ok
+            ? "BAĞLI"
+            : "SİNYAL YOK";
 
   const linkColor =
     mode === "replay"
       ? "text-orange-300 border-orange-500/40 bg-orange-500/15"
-      : !wsConnected
-        ? "text-red-300 border-red-500/40 bg-red-500/15"
-        : frame?.link_ok
+      : usbConnected
+        ? usbLinkOk
           ? "text-emerald-300 border-emerald-500/40 bg-emerald-500/15"
-          : "text-amber-300 border-amber-500/40 bg-amber-500/15";
+          : "text-amber-300 border-amber-500/40 bg-amber-500/15"
+        : !wsConnected
+          ? "text-red-300 border-red-500/40 bg-red-500/15"
+          : frame?.link_ok
+            ? "text-emerald-300 border-emerald-500/40 bg-emerald-500/15"
+            : "text-amber-300 border-amber-500/40 bg-amber-500/15";
 
   const linkDot =
     mode === "replay"
       ? "bg-orange-400"
-      : !wsConnected
-        ? "bg-red-500"
-        : frame?.link_ok
+      : usbConnected
+        ? usbLinkOk
           ? "bg-emerald-400"
-          : "bg-amber-400";
+          : "bg-amber-400"
+        : !wsConnected
+          ? "bg-red-500"
+          : frame?.link_ok
+            ? "bg-emerald-400"
+            : "bg-amber-400";
 
   const exportCount = mode === "replay" ? frames.length : liveFrameCount;
 
@@ -1014,7 +1587,7 @@ export default function Home() {
           )}
 
           {/* Backend kapalıyken dostane öneri */}
-          {mode === "live" && !wsConnected && (
+          {mode === "live" && !wsConnected && !usbConnected && (
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-100 sm:flex-nowrap sm:gap-3 sm:px-3 sm:text-xs">
               <span className="min-w-0" suppressHydrationWarning>
                 Backend ({getBackendHttpUrl()}) yanıt vermiyor. Canlı telemetri için backend&apos;i başlatın veya demo uçuşunu izleyin.
@@ -1045,12 +1618,54 @@ export default function Home() {
               customTileUrl={customTileUrl}
               homePoint={homePoint}
               focusTrigger={focusTrigger}
+              fencePolygon={fencePolygon}
+              onMoveWaypoint={handleMoveWaypoint}
+              rivals={displayedRivals}
             />
-            <VideoStreamPanel open={videoOpen} onClose={() => setVideoOpen(false)} />
+            <VideoStreamPanel
+              open={videoOpen}
+              onClose={() => setVideoOpen(false)}
+              lockElapsedS={lockElapsedS}
+              lockRunning={lockRunning}
+              targetTeamId={selectedTargetTeamId}
+            />
           </div>
 
           {mode === "replay" && (
-            <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-slate-700/60 bg-[#0d121a] px-2.5 py-1.5 sm:flex-nowrap sm:gap-3 sm:px-4 sm:py-2">
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-slate-700/60 bg-[#0d121a] px-2.5 py-1.5 sm:gap-2 sm:px-3 sm:py-2">
+              <select
+                aria-label="Kayıt kaynağı"
+                value={replaySource}
+                onChange={(e) => void handleSelectReplaySource(e.target.value)}
+                className="max-w-[160px] shrink-0 rounded-md border border-slate-600 bg-[#11161f] px-2 py-1 text-[11px] text-slate-200"
+              >
+                <option value="__demo__">Dahili Demo (Ankara)</option>
+                {replaySource === "__local__" && (
+                  <option value="__local__">Yerel Dosya</option>
+                )}
+                {recordings.map((rec) => (
+                  <option key={rec.name} value={rec.name}>
+                    {rec.name} ({rec.frame_count})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => replayFileInputRef.current?.click()}
+                className="shrink-0 rounded-md border border-slate-600 bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
+              >
+                Dosya Aç
+              </button>
+              <input
+                ref={replayFileInputRef}
+                type="file"
+                accept=".json,.jsonl,application/json"
+                className="hidden"
+                onChange={(e) =>
+                  void handleOpenLocalReplayFile(e.target.files?.[0])
+                }
+              />
+
               {replayError ? (
                 <span className="text-xs text-red-400">{replayError}</span>
               ) : (
@@ -1160,7 +1775,7 @@ export default function Home() {
           {/* Sekmeler */}
           <nav
             aria-label="Kokpit sekmeleri"
-            className="grid shrink-0 grid-cols-5 border-b border-slate-700/50 bg-[#0b1017] text-[11px] font-semibold"
+            className="grid shrink-0 grid-cols-6 border-b border-slate-700/50 bg-[#0b1017] text-[10px] font-semibold sm:text-[11px]"
           >
             {(
               [
@@ -1168,6 +1783,7 @@ export default function Home() {
                 ["mission", "Görev"],
                 ["payload", "Yük"],
                 ["hss", "HSS"],
+                ["competition", "Yarışma"],
                 ["charts", "Grafik"],
               ] as [SidebarTab, string][]
             ).map(([id, label]) => (
@@ -1175,7 +1791,7 @@ export default function Home() {
                 key={id}
                 type="button"
                 onClick={() => setActiveTab(id)}
-                className={`min-h-[38px] border-b-2 py-2.5 transition-colors lg:min-h-0 ${
+                className={`min-h-[38px] whitespace-nowrap border-b-2 px-0.5 py-2.5 transition-colors lg:min-h-0 ${
                   activeTab === id
                     ? "border-[#3b82f6] bg-[#11161f] text-white"
                     : "border-transparent text-slate-400 hover:text-slate-200"
@@ -1190,73 +1806,112 @@ export default function Home() {
           <div className="space-y-3 p-3 lg:cockpit-scroll lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
             {activeTab === "control" && (
               <>
-                <PreflightChecklist
-                  frame={frame}
-                  mode={mode}
-                  wsConnected={wsConnected}
-                  hssStatuses={hssStatuses}
-                />
-
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-700/50 bg-[#11161f] px-3 py-2 text-xs">
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      Home Noktası
-                    </div>
-                    <div className="font-mono text-[11px] tabular-nums text-emerald-200">
-                      {homePoint
-                        ? `${homePoint.lat_deg.toFixed(5)}, ${homePoint.lon_deg.toFixed(5)}`
-                        : "İlk GPS bekleniyor"}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!position}
-                    onClick={() => {
-                      if (!position) return;
-                      setCustomHomePoint({
-                        lat_deg: position.lat,
-                        lon_deg: position.lon,
-                      });
-                    }}
-                    className="shrink-0 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    Mevcut Konumu Home Yap
-                  </button>
+                <div
+                  role="group"
+                  aria-label="Kontrol alt sekme"
+                  className="grid grid-cols-2 gap-1 rounded-lg border border-slate-700/50 bg-[#0b1017] p-1 text-[11px] font-semibold"
+                >
+                  {(
+                    [
+                      ["control", "Kontrol"],
+                      ["params", "Parametreler"],
+                    ] as [ControlSubTab, string][]
+                  ).map(([subId, label]) => (
+                    <button
+                      key={subId}
+                      type="button"
+                      aria-pressed={controlSubTab === subId}
+                      onClick={() => setControlSubTab(subId)}
+                      className={`rounded-md py-1.5 transition-colors ${
+                        controlSubTab === subId
+                          ? "bg-[#2965af] text-white"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
 
-                <VehicleControlPanel
-                  frame={frame}
-                  liveReady={liveReady}
-                  availableModes={connStatus?.available_modes ?? []}
-                  commandBusy={commandBusy}
-                  commandFeedback={commandFeedback}
-                  onRequestArm={(arm) => {
-                    const failedWarning =
-                      arm && preflightAuto.failedLabels.length > 0
-                        ? `Uyarı: Eksik otomatik kontroller — ${preflightAuto.failedLabels.join(", ")}. `
-                        : "";
-                    setPendingConfirm({
-                      title: arm ? "Aracı ARM Et?" : "Aracı DISARM Et?",
-                      description: arm
-                        ? `${failedWarning}Pervaneler ve motorlar aktif hale getirilecek. Saha güvenliğini kontrol ettiniz mi?`
-                        : "Motor gücü kesilecek. Uçuşta DISARM tehlikelidir.",
-                      confirmLabel: arm ? "Evet, ARM Et" : "Evet, DISARM Et",
-                      tone: arm ? "warning" : "danger",
-                      action: () => postCommand("/command/arm", { arm }),
-                    });
-                  }}
-                  onRequestRtl={requestRtl}
-                  onSelectMode={(m) => void postCommand("/command/mode", { mode: m })}
-                  onRequestServo={(channel, pwm) =>
-                    setPendingConfirm({
-                      title: "Faydalı Yük / Servo Tetikle?",
-                      description: `CH${channel} kanalına ${pwm} µs PWM sinyali gönderilecek ve yük bırakma mekanizması çalışabilir.`,
-                      confirmLabel: "Tetikle",
-                      tone: "warning",
-                      action: () => postCommand("/command/servo", { channel, pwm }),
-                    })
-                  }
-                />
+                {controlSubTab === "params" ? (
+                  <ParamsPanel
+                    liveReady={backendLiveReady}
+                    backendReachable={wsConnected}
+                  />
+                ) : (
+                  <>
+                    <PreflightChecklist
+                      frame={frame}
+                      mode={mode}
+                      wsConnected={activeConnected}
+                      hssStatuses={hssStatuses}
+                    />
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-700/50 bg-[#11161f] px-3 py-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Home Noktası
+                        </div>
+                        <div className="font-mono text-[11px] tabular-nums text-emerald-200">
+                          {homePoint
+                            ? `${homePoint.lat_deg.toFixed(5)}, ${homePoint.lon_deg.toFixed(5)}`
+                            : "İlk GPS bekleniyor"}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!position}
+                        onClick={() => {
+                          if (!position) return;
+                          setCustomHomePoint({
+                            lat_deg: position.lat,
+                            lon_deg: position.lon,
+                          });
+                        }}
+                        className="shrink-0 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        Mevcut Konumu Home Yap
+                      </button>
+                    </div>
+
+                    <VehicleControlPanel
+                      frame={frame}
+                      liveReady={liveReady}
+                      availableModes={connStatus?.available_modes ?? []}
+                      commandBusy={commandBusy}
+                      commandFeedback={commandFeedback}
+                      onRequestArm={(arm) => {
+                        const failedWarning =
+                          arm && preflightAuto.failedLabels.length > 0
+                            ? `Uyarı: Eksik otomatik kontroller — ${preflightAuto.failedLabels.join(", ")}. `
+                            : "";
+                        setPendingConfirm({
+                          title: arm ? "Aracı ARM Et?" : "Aracı DISARM Et?",
+                          description: arm
+                            ? `${failedWarning}Pervaneler ve motorlar aktif hale getirilecek. Saha güvenliğini kontrol ettiniz mi?`
+                            : "Motor gücü kesilecek. Uçuşta DISARM tehlikelidir.",
+                          confirmLabel: arm ? "Evet, ARM Et" : "Evet, DISARM Et",
+                          tone: arm ? "warning" : "danger",
+                          action: () => postCommand("/command/arm", { arm }),
+                        });
+                      }}
+                      onRequestRtl={requestRtl}
+                      onSelectMode={(m) =>
+                        void postCommand("/command/mode", { mode: m })
+                      }
+                      onRequestServo={(channel, pwm) =>
+                        setPendingConfirm({
+                          title: "Faydalı Yük / Servo Tetikle?",
+                          description: `CH${channel} kanalına ${pwm} µs PWM sinyali gönderilecek ve yük bırakma mekanizması çalışabilir.`,
+                          confirmLabel: "Tetikle",
+                          tone: "warning",
+                          action: () =>
+                            postCommand("/command/servo", { channel, pwm }),
+                        })
+                      }
+                    />
+                  </>
+                )}
               </>
             )}
 
@@ -1272,7 +1927,8 @@ export default function Home() {
                     ? { lat_deg: position.lat, lon_deg: position.lon }
                     : { lat_deg: DEFAULT_HOME.latitude, lon_deg: DEFAULT_HOME.longitude })
                 }
-                liveReady={liveReady}
+                fencePolygon={fencePolygon}
+                liveReady={backendLiveReady}
                 uploading={uploading}
                 downloading={downloading}
                 feedback={missionFeedback}
@@ -1318,6 +1974,73 @@ export default function Home() {
                 armingHssMode={clickMode === "hss"}
                 onToggleHssMode={() =>
                   setClickMode((m) => (m === "hss" ? "waypoint" : "hss"))
+                }
+                fencePolygon={fencePolygon}
+                onChangeFencePolygon={setFencePolygon}
+                armingFenceMode={clickMode === "fence"}
+                onToggleFenceMode={() =>
+                  setClickMode((m) => (m === "fence" ? "waypoint" : "fence"))
+                }
+                backendReachable={wsConnected}
+                liveReady={backendLiveReady}
+              />
+            )}
+
+            {activeTab === "competition" && (
+              <CompetitionPanel
+                frame={frame}
+                position={position}
+                rivals={displayedRivals}
+                demoRivalsEnabled={wsConnected ? compDemoBackend : compDemoLocal}
+                demoRivalsLocal={compDemoLocal && !wsConnected}
+                onDemoRivalsToggle={handleToggleDemoRivals}
+                backendReachable={wsConnected}
+                liveReady={backendLiveReady}
+                serverUrl={compServerUrl}
+                teamNumber={compTeamNumber}
+                onServerUrlChange={setCompServerUrl}
+                onTeamNumberChange={setCompTeamNumber}
+                lockElapsedS={lockElapsedS}
+                lockRunning={lockRunning}
+                onToggleLock={() => {
+                  if (lockRunning) {
+                    setLockRunning(false);
+                  } else {
+                    const startingFresh = lockElapsedS >= 4.0;
+                    const baseElapsed = startingFresh ? 0 : lockElapsedS;
+                    if (startingFresh) {
+                      setLockElapsedS(0);
+                      lockLoggedRef.current = false;
+                    }
+                    lockStartMsRef.current = Date.now() - baseElapsed * 1000;
+                    setLockRunning(true);
+                  }
+                }}
+                onResetLock={() => {
+                  setLockRunning(false);
+                  setLockElapsedS(0);
+                  lockLoggedRef.current = false;
+                }}
+                selectedTargetTeamId={selectedTargetTeamId}
+                onSelectTargetTeamId={setSelectedTargetTeamId}
+                onTrackRival={(rival) => {
+                  setGuidedTarget({
+                    lat_deg: rival.lat_deg,
+                    lon_deg: rival.lon_deg,
+                  });
+                  if (backendLiveReady) {
+                    void postCommand("/command/guided-goto", {
+                      lat_deg: rival.lat_deg,
+                      lon_deg: rival.lon_deg,
+                      alt_m: Math.max(50, Math.round(rival.alt_m || DEFAULT_WP_ALT_M)),
+                    });
+                  }
+                }}
+                lockEvents={compLockEvents}
+                qrEvents={compQrEvents}
+                onRefreshStatus={() => void refreshCompetitionStatus()}
+                onAppendLocalQrEvent={(ev) =>
+                  setCompQrEvents((prev) => [ev, ...prev].slice(0, 50))
                 }
               />
             )}
@@ -1398,6 +2121,10 @@ export default function Home() {
         onSoundEnabledChange={setSoundEnabled}
         backendReachable={wsConnected}
         onBackendUrlUpdated={() => setBackendVersion((v) => v + 1)}
+        usbConnected={usbConnected}
+        usbInfo={usbInfo}
+        onConnectUsb={connectUsbMode}
+        onDisconnectUsb={teardownUsb}
       />
 
       {/* Kritik Komut Onay Modalı */}

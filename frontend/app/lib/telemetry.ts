@@ -51,6 +51,44 @@ export type TelemetryFrame = {
   socket_open?: boolean;
   last_error?: string | null;
   recent_messages?: StatusMessage[];
+  rivals?: RivalUav[];
+};
+
+export type RivalUav = {
+  team_id: number;
+  lat_deg: number;
+  lon_deg: number;
+  alt_m: number;
+  hdg_deg: number;
+  speed_mps: number;
+  time_diff_ms: number;
+};
+
+export type AutopilotParam = {
+  name: string;
+  value: number;
+  param_type: number;
+};
+
+export type RecordingInfo = {
+  name: string;
+  size_bytes: number;
+  modified_iso: string;
+  frame_count: number;
+};
+
+export type LockEvent = {
+  id?: number;
+  time_iso?: string;
+  target_team_id: number;
+  duration_s: number;
+  autonomous?: boolean;
+};
+
+export type QrEvent = {
+  id?: number;
+  time_iso?: string;
+  text: string;
 };
 
 export type SerialPortInfo = {

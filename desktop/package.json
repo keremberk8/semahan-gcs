@@ -1,10 +1,11 @@
 {
   "name": "semahan-gcs-desktop",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "SEMAHAN GCS — Yer Kontrol İstasyonu Masaüstü Uygulaması",
   "author": "SEMAHAN <info@semahan.tr>",
   "homepage": "https://semahan.tr",
   "main": "main.js",
+  "desktopName": "semahan-gcs",
   "private": true,
   "scripts": {
     "start": "electron .",
@@ -29,6 +30,13 @@
       {
         "from": "../frontend/out",
         "to": "web-out",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "backend-bin",
+        "to": "backend-bin",
         "filter": [
           "**/*"
         ]
@@ -68,6 +76,7 @@
       ],
       "icon": "build/icon.png",
       "executableName": "semahan-gcs",
+      "syncDesktopName": true,
       "category": "Utility",
       "maintainer": "SEMAHAN <info@semahan.tr>"
     },

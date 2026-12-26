@@ -18,11 +18,12 @@ import type {
   HssStatus,
   MapPoint,
   PlannedWaypoint,
+  RivalUav,
 } from "../lib/telemetry";
 
 setWorkerUrl("/maplibre-gl-worker.mjs");
 
-export type MapClickMode = "waypoint" | "target" | "hss" | "guided";
+export type MapClickMode = "waypoint" | "target" | "hss" | "guided" | "fence";
 export type MapLayerId = "vector" | "satellite" | "light" | "offline" | "custom";
 
 type Props = {
@@ -40,6 +41,9 @@ type Props = {
   customTileUrl: string;
   homePoint?: MapPoint | null;
   focusTrigger?: number;
+  fencePolygon?: MapPoint[];
+  onMoveWaypoint?: (idx: number, lat: number, lon: number) => void;
+  rivals?: RivalUav[];
 };
 
 const SATELLITE_STYLE: StyleSpecification = {
@@ -187,6 +191,9 @@ export default function FlightMap({
   customTileUrl,
   homePoint,
   focusTrigger = 0,
+  fencePolygon = [],
+  onMoveWaypoint,
+  rivals = [],
 }: Props) {
   const mapRef = useRef<MapRef>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -358,6 +365,30 @@ export default function FlightMap({
     [hssStatuses]
   );
 
+  const fenceLineFeature = useMemo(() => {
+    if (fencePolygon.length < 2) return null;
+    const coords: [number, number][] = fencePolygon.map((p) => [p.lon_deg, p.lat_deg]);
+    if (fencePolygon.length >= 3) {
+      coords.push([fencePolygon[0].lon_deg, fencePolygon[0].lat_deg]);
+    }
+    return {
+      type: "Feature" as const,
+      geometry: { type: "LineString" as const, coordinates: coords },
+      properties: {},
+    };
+  }, [fencePolygon]);
+
+  const fenceFillFeature = useMemo(() => {
+    if (fencePolygon.length < 3) return null;
+    const ring: [number, number][] = fencePolygon.map((p) => [p.lon_deg, p.lat_deg]);
+    ring.push([fencePolygon[0].lon_deg, fencePolygon[0].lat_deg]);
+    return {
+      type: "Feature" as const,
+      geometry: { type: "Polygon" as const, coordinates: [ring] },
+      properties: {},
+    };
+  }, [fencePolygon]);
+
   function handleClick(e: MapLayerMouseEvent) {
     onMapClick(e.lngLat.lat, e.lngLat.lng);
   }
@@ -374,6 +405,33 @@ export default function FlightMap({
         cursor="crosshair"
       >
         <NavigationControl position="bottom-right" />
+
+        {/* Dış uçuş alanı (Poligon Fence) */}
+        {fenceFillFeature && (
+          <Source id="fence-fill" type="geojson" data={fenceFillFeature}>
+            <Layer
+              id="fence-fill-layer"
+              type="fill"
+              paint={{
+                "fill-color": "#06b6d4",
+                "fill-opacity": 0.08,
+              }}
+            />
+          </Source>
+        )}
+        {fenceLineFeature && (
+          <Source id="fence-line" type="geojson" data={fenceLineFeature}>
+            <Layer
+              id="fence-outline-layer"
+              type="line"
+              paint={{
+                "line-color": "#22d3ee",
+                "line-width": 2.2,
+                "line-dasharray": [3, 2],
+              }}
+            />
+          </Source>
+        )}
 
         {/* HSS buffer & yasaklı alan */}
         <Source id="hss-buffer" type="geojson" data={hssBufferCollection}>
@@ -448,6 +506,18 @@ export default function FlightMap({
           </Source>
         )}
 
+        {/* Poligon köşe noktaları */}
+        {fencePolygon.map((pt, i) => (
+          <Marker
+            key={`fence-v-${i}-${pt.lat_deg}-${pt.lon_deg}`}
+            longitude={pt.lon_deg}
+            latitude={pt.lat_deg}
+            anchor="center"
+          >
+            <div className="pointer-events-none h-2.5 w-2.5 rounded-full border border-white bg-cyan-400 shadow" />
+          </Marker>
+        ))}
+
         {/* HSS etiketleri */}
         {hssStatuses.map(({ zone }) => (
           <Marker
@@ -462,19 +532,24 @@ export default function FlightMap({
           </Marker>
         ))}
 
-        {/* Waypoint işaretleri */}
+        {/* Waypoint işaretleri (sürüklenebilir) */}
         {navWaypoints.map(({ wp, idx }) => {
           const active = activeSeq !== null && activeSeq === idx + 1;
           const badge = wpBadge(wp, idx);
           return (
             <Marker
-              key={`${idx}-${wp.lat_deg}-${wp.lon_deg}`}
+              key={`wp-${idx}`}
               longitude={wp.lon_deg}
               latitude={wp.lat_deg}
               anchor="center"
+              draggable={Boolean(onMoveWaypoint)}
+              onDragEnd={(e) => {
+                onMoveWaypoint?.(idx, e.lngLat.lat, e.lngLat.lng);
+              }}
             >
               <div
-                className={`flex h-6 w-6 items-center justify-center rounded-full border-2 text-[11px] font-bold shadow-md ${
+                title="Taşımak için sürükleyin"
+                className={`flex h-6 w-6 cursor-grab items-center justify-center rounded-full border-2 text-[11px] font-bold shadow-md active:cursor-grabbing ${
                   active
                     ? "border-white bg-[#2965af] text-white ring-4 ring-[#3b82f6]/40"
                     : badge.cls
@@ -548,6 +623,37 @@ export default function FlightMap({
           </Marker>
         )}
 
+        {/* Rakip İHA işaretleri */}
+        {rivals.map((rival) => (
+          <Marker
+            key={`rival-${rival.team_id}`}
+            longitude={rival.lon_deg}
+            latitude={rival.lat_deg}
+            anchor="center"
+          >
+            <div className="pointer-events-none flex flex-col items-center">
+              <span className="mb-0.5 rounded border border-red-400/60 bg-amber-950/90 px-1 py-0 text-[9px] font-bold font-mono text-amber-200 whitespace-nowrap">
+                #{rival.team_id}
+              </span>
+              <svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                style={{ transform: `rotate(${rival.hdg_deg}deg)` }}
+                aria-label={`Rakip İHA #${rival.team_id}`}
+              >
+                <path
+                  d="M12 2 L20 20 L12 15 L4 20 Z"
+                  fill="#f59e0b"
+                  stroke="#ef4444"
+                  strokeWidth="1.8"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </div>
+          </Marker>
+        ))}
+
         {/* SEMAHAN İHA silüeti */}
         {position && (
           <Marker
@@ -581,6 +687,7 @@ export default function FlightMap({
               ["waypoint", "Waypoint"],
               ["target", "Hedef"],
               ["hss", "HSS Ekle"],
+              ["fence", "Alan Sınırı"],
               ["guided", "Guided Git"],
             ] as [MapClickMode, string][]
           ).map(([id, label]) => (
@@ -594,9 +701,11 @@ export default function FlightMap({
                     ? "bg-red-600 text-white"
                     : id === "target"
                       ? "bg-[#d95926] text-white"
-                      : id === "guided"
-                        ? "bg-emerald-600 text-white"
-                        : "bg-[#2965af] text-white"
+                      : id === "fence"
+                        ? "bg-cyan-600 text-white"
+                        : id === "guided"
+                          ? "bg-emerald-600 text-white"
+                          : "bg-[#2965af] text-white"
                   : "text-slate-300 hover:bg-slate-800 hover:text-white"
               }`}
             >

@@ -13,8 +13,11 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import time
 from pathlib import Path
+
+os.environ.setdefault("MAVLINK20", "1")
 
 from pymavlink import mavutil
 
@@ -22,6 +25,23 @@ from pymavlink import mavutil
 HOME_LAT = 39.7825
 HOME_LON = 32.8012
 M_PER_DEG_LAT = 111320.0
+
+DEFAULT_PARAMS: dict[str, float] = {
+    "RTL_ALTITUDE": 80.0,
+    "AIRSPEED_CRUISE": 21.0,
+    "AIRSPEED_MIN": 12.0,
+    "AIRSPEED_MAX": 32.0,
+    "BATT_LOW_VOLT": 21.6,
+    "BATT_CRT_VOLT": 20.4,
+    "FENCE_ENABLE": 1.0,
+    "FENCE_ACTION": 1.0,
+    "WP_RADIUS": 45.0,
+    "WP_LOITER_RAD": 60.0,
+    "TKOFF_THR_MINSPD": 8.0,
+    "LIM_ROLL_CD": 4500.0,
+    "PTCH_LIM_MAX_DEG": 20.0,
+    "SERVO9_FUNCTION": 0.0,
+}
 
 PLANE_MODES = {
     "MANUAL": 0,
@@ -120,6 +140,10 @@ class SimVehicle:
         self.orbit_angle = 0.0
         self.upload_expected = 0
         self.upload_buffer: dict[int, dict] = {}
+        self.fence: list[dict] = []
+        self.fence_upload_expected = 0
+        self.fence_upload_buffer: dict[int, dict] = {}
+        self.params: dict[str, float] = dict(DEFAULT_PARAMS)
         self.greeted_gcs = False
         self.pending_texts: list[tuple[int, str]] = []
 
@@ -319,16 +343,28 @@ def _handle_incoming(conn, sim: SimVehicle, msg) -> None:
             conn.mav.command_ack_send(mavutil.mavlink.MAV_CMD_DO_SET_MODE, mavutil.mavlink.MAV_RESULT_DENIED)
 
     elif kind == "MISSION_COUNT":
-        sim.upload_expected = int(msg.count)
-        sim.upload_buffer = {}
-        if sim.upload_expected == 0:
-            sim.mission = []
-            conn.mav.mission_ack_send(src_sys, src_comp, mavutil.mavlink.MAV_MISSION_ACCEPTED)
+        mtype = int(getattr(msg, "mission_type", mavutil.mavlink.MAV_MISSION_TYPE_MISSION))
+        if mtype == mavutil.mavlink.MAV_MISSION_TYPE_FENCE:
+            sim.fence_upload_expected = int(msg.count)
+            sim.fence_upload_buffer = {}
+            if sim.fence_upload_expected == 0:
+                sim.fence = []
+                sim.pending_texts.append((6, "SEMAHAN: Geofence yuklendi"))
+                conn.mav.mission_ack_send(src_sys, src_comp, mavutil.mavlink.MAV_MISSION_ACCEPTED, mtype)
+            else:
+                conn.mav.mission_request_int_send(src_sys, src_comp, 0, mtype)
         else:
-            conn.mav.mission_request_int_send(src_sys, src_comp, 0)
+            sim.upload_expected = int(msg.count)
+            sim.upload_buffer = {}
+            if sim.upload_expected == 0:
+                sim.mission = []
+                conn.mav.mission_ack_send(src_sys, src_comp, mavutil.mavlink.MAV_MISSION_ACCEPTED, mtype)
+            else:
+                conn.mav.mission_request_int_send(src_sys, src_comp, 0, mtype)
 
     elif kind in ("MISSION_ITEM_INT", "MISSION_ITEM"):
-        if int(msg.current) == 2:
+        mtype = int(getattr(msg, "mission_type", mavutil.mavlink.MAV_MISSION_TYPE_MISSION))
+        if mtype != mavutil.mavlink.MAV_MISSION_TYPE_FENCE and int(msg.current) == 2:
             # Guided goto
             scale = 1e7 if kind == "MISSION_ITEM_INT" else 1.0
             sim.guided_target = (float(msg.x) / scale, float(msg.y) / scale, float(msg.z))
@@ -338,7 +374,7 @@ def _handle_incoming(conn, sim: SimVehicle, msg) -> None:
 
         seq = int(msg.seq)
         scale = 1 if kind == "MISSION_ITEM_INT" else 1e7
-        sim.upload_buffer[seq] = {
+        parsed = {
             "seq": seq,
             "frame": int(msg.frame),
             "command": int(msg.command),
@@ -350,23 +386,40 @@ def _handle_incoming(conn, sim: SimVehicle, msg) -> None:
             "y": int(round(float(msg.y) * scale)),
             "z": float(msg.z),
         }
+
+        if mtype == mavutil.mavlink.MAV_MISSION_TYPE_FENCE:
+            sim.fence_upload_buffer[seq] = parsed
+            next_seq = len(sim.fence_upload_buffer)
+            if next_seq < sim.fence_upload_expected:
+                conn.mav.mission_request_int_send(src_sys, src_comp, next_seq, mtype)
+            else:
+                sim.fence = [sim.fence_upload_buffer[i] for i in range(sim.fence_upload_expected)]
+                sim.pending_texts.append((6, "SEMAHAN: Geofence yuklendi"))
+                conn.mav.mission_ack_send(src_sys, src_comp, mavutil.mavlink.MAV_MISSION_ACCEPTED, mtype)
+            return
+
+        sim.upload_buffer[seq] = parsed
         next_seq = len(sim.upload_buffer)
         if next_seq < sim.upload_expected:
-            conn.mav.mission_request_int_send(src_sys, src_comp, next_seq)
+            conn.mav.mission_request_int_send(src_sys, src_comp, next_seq, mtype)
         else:
             sim.mission = [sim.upload_buffer[i] for i in range(sim.upload_expected)]
             if len(sim.mission) > 1:
                 sim.wp_seq = 1
             sim.pending_texts.append((6, f"Gorev yuklendi: {max(0, len(sim.mission) - 1)} oge"))
-            conn.mav.mission_ack_send(src_sys, src_comp, mavutil.mavlink.MAV_MISSION_ACCEPTED)
+            conn.mav.mission_ack_send(src_sys, src_comp, mavutil.mavlink.MAV_MISSION_ACCEPTED, mtype)
 
     elif kind == "MISSION_REQUEST_LIST":
-        conn.mav.mission_count_send(src_sys, src_comp, len(sim.mission))
+        mtype = int(getattr(msg, "mission_type", mavutil.mavlink.MAV_MISSION_TYPE_MISSION))
+        items = sim.fence if mtype == mavutil.mavlink.MAV_MISSION_TYPE_FENCE else sim.mission
+        conn.mav.mission_count_send(src_sys, src_comp, len(items), mtype)
 
     elif kind in ("MISSION_REQUEST_INT", "MISSION_REQUEST"):
+        mtype = int(getattr(msg, "mission_type", mavutil.mavlink.MAV_MISSION_TYPE_MISSION))
+        items = sim.fence if mtype == mavutil.mavlink.MAV_MISSION_TYPE_FENCE else sim.mission
         seq = int(msg.seq)
-        if 0 <= seq < len(sim.mission):
-            it = sim.mission[seq]
+        if 0 <= seq < len(items):
+            it = items[seq]
             conn.mav.mission_item_int_send(
                 src_sys,
                 src_comp,
@@ -382,13 +435,51 @@ def _handle_incoming(conn, sim: SimVehicle, msg) -> None:
                 it["x"],
                 it["y"],
                 it["z"],
+                mtype,
             )
 
     elif kind == "MISSION_CLEAR_ALL":
-        sim.mission = sim.mission[:1]
-        sim.wp_seq = 0
-        sim.pending_texts.append((5, "Gorev temizlendi"))
-        conn.mav.mission_ack_send(src_sys, src_comp, mavutil.mavlink.MAV_MISSION_ACCEPTED)
+        mtype = int(getattr(msg, "mission_type", mavutil.mavlink.MAV_MISSION_TYPE_MISSION))
+        if mtype == mavutil.mavlink.MAV_MISSION_TYPE_FENCE:
+            sim.fence = []
+            sim.pending_texts.append((5, "Geofence temizlendi"))
+        else:
+            sim.mission = sim.mission[:1]
+            sim.wp_seq = 0
+            sim.pending_texts.append((5, "Gorev temizlendi"))
+        conn.mav.mission_ack_send(src_sys, src_comp, mavutil.mavlink.MAV_MISSION_ACCEPTED, mtype)
+
+    elif kind == "PARAM_REQUEST_LIST":
+        param_items = sorted(sim.params.items())
+        total = len(param_items)
+        for idx, (name, value) in enumerate(param_items):
+            conn.mav.param_value_send(
+                name.encode("ascii"),
+                float(value),
+                mavutil.mavlink.MAV_PARAM_TYPE_REAL32,
+                total,
+                idx,
+            )
+
+    elif kind == "PARAM_SET":
+        raw_id = msg.param_id
+        name = (
+            raw_id.decode("utf-8", errors="ignore")
+            if isinstance(raw_id, (bytes, bytearray))
+            else str(raw_id)
+        ).rstrip("\x00").strip()
+        if name:
+            sim.params[name] = float(msg.param_value)
+            param_items = sorted(sim.params.items())
+            idx = next((i for i, (k, _) in enumerate(param_items) if k == name), 0)
+            ptype = int(getattr(msg, "param_type", mavutil.mavlink.MAV_PARAM_TYPE_REAL32))
+            conn.mav.param_value_send(
+                name.encode("ascii")[:16],
+                float(sim.params[name]),
+                ptype,
+                len(param_items),
+                idx,
+            )
 
 
 def run_simulator(target: str) -> None:

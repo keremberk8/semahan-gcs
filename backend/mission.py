@@ -3,6 +3,11 @@
 Sadece MAVLink bağlantısının sahibi olan reader thread içinden çağrılmalıdır.
 """
 
+import os
+import time
+
+os.environ.setdefault("MAVLINK20", "1")
+
 from pymavlink import mavutil
 
 _REQUEST_TYPES = ["MISSION_REQUEST", "MISSION_REQUEST_INT", "MISSION_ACK"]
@@ -235,3 +240,81 @@ def clear(conn, timeout_s: float = 5.0) -> None:
         raise RuntimeError("Görev silme onayı alınamadı (zaman aşımı).")
     if msg.type != mavutil.mavlink.MAV_MISSION_ACCEPTED:
         raise RuntimeError(f"Görev silme reddedildi: {_ack_name(msg.type)}")
+
+
+def upload_fence(
+    conn,
+    polygon: list[dict],
+    exclusions: list[dict],
+    timeout_s: float = 5.0,
+) -> int:
+    """Poligon dahil etme ve dairesel hariç tutma bölgelerini MAV_MISSION_TYPE_FENCE olarak yükler."""
+    fence_type = mavutil.mavlink.MAV_MISSION_TYPE_FENCE
+    frame = mavutil.mavlink.MAV_FRAME_GLOBAL_INT
+    items: list[tuple[int, float, int, int]] = []
+
+    if len(polygon) >= 3:
+        vertex_count = float(len(polygon))
+        cmd_poly = mavutil.mavlink.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_INCLUSION
+        for vertex in polygon:
+            lat_e7 = int(round(float(vertex["lat_deg"]) * 1e7))
+            lon_e7 = int(round(float(vertex["lon_deg"]) * 1e7))
+            items.append((cmd_poly, vertex_count, lat_e7, lon_e7))
+
+    cmd_excl = mavutil.mavlink.MAV_CMD_NAV_FENCE_CIRCLE_EXCLUSION
+    for excl in exclusions:
+        lat_e7 = int(round(float(excl["lat_deg"]) * 1e7))
+        lon_e7 = int(round(float(excl["lon_deg"]) * 1e7))
+        radius_m = float(excl["radius_m"])
+        items.append((cmd_excl, radius_m, lat_e7, lon_e7))
+
+    count = len(items)
+    conn.mav.mission_count_send(
+        conn.target_system,
+        conn.target_component,
+        count,
+        fence_type,
+    )
+
+    deadline = time.monotonic() + timeout_s
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("Geofence yükleme zaman aşımına uğradı.")
+        msg = conn.recv_match(type=_REQUEST_TYPES, blocking=True, timeout=remaining)
+        if msg is None:
+            raise RuntimeError("Geofence yükleme zaman aşımına uğradı.")
+
+        msg_mtype = getattr(msg, "mission_type", fence_type)
+        if int(msg_mtype) != fence_type:
+            continue
+
+        if msg.get_type() == "MISSION_ACK":
+            if msg.type == mavutil.mavlink.MAV_MISSION_ACCEPTED:
+                return count
+            raise RuntimeError(f"Geofence reddedildi: {_ack_name(msg.type)}")
+
+        seq = int(msg.seq)
+        if seq < 0 or seq >= count:
+            raise RuntimeError(f"Geçersiz geofence sırası istendi: seq={seq}")
+
+        command, param1, lat_e7, lon_e7 = items[seq]
+        conn.mav.mission_item_int_send(
+            conn.target_system,
+            conn.target_component,
+            seq,
+            frame,
+            command,
+            0,
+            1,
+            param1,
+            0.0,
+            0.0,
+            0.0,
+            lat_e7,
+            lon_e7,
+            0.0,
+            fence_type,
+        )
+        deadline = time.monotonic() + timeout_s
+

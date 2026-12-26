@@ -1,4 +1,5 @@
 export const BACKEND_URL_STORAGE_KEY = "semahan_backend_url";
+export const TEAM_PIN_STORAGE_KEY = "semahan_team_pin";
 
 export const DEFAULT_BACKEND_HTTP_URL =
   process.env.NEXT_PUBLIC_BACKEND_URL?.trim().replace(/\/+$/, "") ||
@@ -42,6 +43,30 @@ export function setCustomBackendUrl(url: string | null): string | null {
   return normalized;
 }
 
+export function getTeamPin(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return (window.localStorage.getItem(TEAM_PIN_STORAGE_KEY) ?? "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function setTeamPin(pin: string | null): string | null {
+  if (typeof window === "undefined") return null;
+  const cleaned = (pin ?? "").trim();
+  try {
+    if (cleaned) {
+      window.localStorage.setItem(TEAM_PIN_STORAGE_KEY, cleaned);
+    } else {
+      window.localStorage.removeItem(TEAM_PIN_STORAGE_KEY);
+    }
+  } catch {
+    // depolama kapalı olabilir (gizli sekme vb.)
+  }
+  return cleaned || null;
+}
+
 export function getBackendHttpUrl(): string {
   const custom = getCustomBackendUrl();
   if (custom) return custom;
@@ -55,6 +80,21 @@ export function getBackendHttpUrl(): string {
 
 export function getBackendWsUrl(): string {
   return getBackendHttpUrl().replace(/^http/i, "ws") + "/ws";
+}
+
+export async function apiFetch(
+  path: string,
+  init?: RequestInit
+): Promise<Response> {
+  const url = /^https?:\/\//i.test(path)
+    ? path
+    : `${getBackendHttpUrl()}${path.startsWith("/") ? path : `/${path}`}`;
+  const headers = new Headers(init?.headers);
+  const pin = getTeamPin();
+  if (pin && !headers.has("X-Team-Pin")) {
+    headers.set("X-Team-Pin", pin);
+  }
+  return fetch(url, { ...init, headers });
 }
 
 export const DEFAULT_HOME = {

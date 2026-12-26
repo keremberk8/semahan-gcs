@@ -231,3 +231,161 @@ export function parseQgcWpl110(text: string): PlannedWaypoint[] {
   }
   return result;
 }
+
+/**
+ * Ray-casting algoritması ile noktanın poligon içinde olup olmadığını kontrol eder.
+ */
+export function pointInPolygon(pt: MapPoint, polygon: MapPoint[]): boolean {
+  if (polygon.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const yi = polygon[i].lat_deg;
+    const xi = polygon[i].lon_deg;
+    const yj = polygon[j].lat_deg;
+    const xj = polygon[j].lon_deg;
+    const intersects =
+      yi > pt.lat_deg !== yj > pt.lat_deg &&
+      pt.lon_deg < ((xj - xi) * (pt.lat_deg - yi)) / (yj - yi + 1e-18) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Verilen poligon alanını kuzey-güney boustrophedon (çim biçme) deseninde tarayan
+ * görev noktalarını üretir.
+ */
+export function generateSurveyGrid(
+  polygon: MapPoint[],
+  spacingM: number,
+  altM: number
+): PlannedWaypoint[] {
+  if (polygon.length < 3) return [];
+  const stepM = Math.max(10, spacingM);
+  const origin: MapPoint = {
+    lat_deg: polygon.reduce((s, p) => s + p.lat_deg, 0) / polygon.length,
+    lon_deg: polygon.reduce((s, p) => s + p.lon_deg, 0) / polygon.length,
+  };
+  const mPerDegLon = M_PER_DEG_LAT * Math.cos(origin.lat_deg * DEG);
+
+  const local = polygon.map((p) => ({
+    n: (p.lat_deg - origin.lat_deg) * M_PER_DEG_LAT,
+    e: (p.lon_deg - origin.lon_deg) * mPerDegLon,
+  }));
+
+  let minE = Infinity;
+  let maxE = -Infinity;
+  for (const p of local) {
+    if (p.e < minE) minE = p.e;
+    if (p.e > maxE) maxE = p.e;
+  }
+
+  const linesE: number[] = [];
+  if (maxE - minE < stepM) {
+    linesE.push((minE + maxE) / 2);
+  } else {
+    for (let e = minE + stepM * 0.5; e < maxE; e += stepM) {
+      linesE.push(e);
+    }
+    if (linesE.length === 0) {
+      linesE.push((minE + maxE) / 2);
+    }
+  }
+
+  const waypoints: PlannedWaypoint[] = [];
+  linesE.forEach((e, colIdx) => {
+    const intersections: number[] = [];
+    for (let i = 0, j = local.length - 1; i < local.length; j = i++) {
+      const a = local[j];
+      const b = local[i];
+      if ((a.e <= e && b.e > e) || (b.e <= e && a.e > e)) {
+        const t = (e - a.e) / (b.e - a.e);
+        intersections.push(a.n + t * (b.n - a.n));
+      }
+    }
+    intersections.sort((x, y) => x - y);
+    if (intersections.length < 2) return;
+
+    const pairs: [number, number][] = [];
+    for (let k = 0; k + 1 < intersections.length; k += 2) {
+      pairs.push([intersections[k], intersections[k + 1]]);
+    }
+    const northbound = colIdx % 2 === 0;
+    const orderedPairs = northbound ? pairs : [...pairs].reverse();
+
+    for (const [nStart, nEnd] of orderedPairs) {
+      const seq = northbound ? [nStart, nEnd] : [nEnd, nStart];
+      for (const n of seq) {
+        const pt = offsetToLatLon(origin, n, e);
+        waypoints.push({
+          type: "WAYPOINT",
+          lat_deg: pt.lat_deg,
+          lon_deg: pt.lon_deg,
+          alt_m: altM,
+        });
+      }
+    }
+  });
+
+  return waypoints;
+}
+
+/**
+ * Verilen home noktası ve yaklaşma başlığı (derece) için sabit kanat dikdörtgen
+ * trafik/iniş yaklaşma deseni üretir.
+ */
+export function generateLandingPattern(
+  home: MapPoint,
+  approachDeg: number,
+  altM: number
+): PlannedWaypoint[] {
+  const reverseRad = ((approachDeg + 180) % 360) * DEG;
+  const rightRad = ((approachDeg + 90) % 360) * DEG;
+
+  const project = (alongReverseM: number, crossRightM: number): MapPoint => {
+    const north =
+      Math.cos(reverseRad) * alongReverseM + Math.cos(rightRad) * crossRightM;
+    const east =
+      Math.sin(reverseRad) * alongReverseM + Math.sin(rightRad) * crossRightM;
+    return offsetToLatLon(home, north, east);
+  };
+
+  const safeAlt = Math.max(25, Math.round(altM));
+  const downwindEntry = project(120, 180);
+  const baseTurn = project(360, 180);
+  const finalAlign = project(360, 0);
+  const shortFinal = project(140, 0);
+
+  return [
+    {
+      type: "WAYPOINT",
+      lat_deg: downwindEntry.lat_deg,
+      lon_deg: downwindEntry.lon_deg,
+      alt_m: safeAlt,
+    },
+    {
+      type: "WAYPOINT",
+      lat_deg: baseTurn.lat_deg,
+      lon_deg: baseTurn.lon_deg,
+      alt_m: Math.max(20, Math.round(safeAlt * 0.75)),
+    },
+    {
+      type: "WAYPOINT",
+      lat_deg: finalAlign.lat_deg,
+      lon_deg: finalAlign.lon_deg,
+      alt_m: Math.max(15, Math.round(safeAlt * 0.5)),
+    },
+    {
+      type: "WAYPOINT",
+      lat_deg: shortFinal.lat_deg,
+      lon_deg: shortFinal.lon_deg,
+      alt_m: Math.max(10, Math.round(safeAlt * 0.25)),
+    },
+    {
+      type: "LAND",
+      lat_deg: home.lat_deg,
+      lon_deg: home.lon_deg,
+      alt_m: 0,
+    },
+  ];
+}

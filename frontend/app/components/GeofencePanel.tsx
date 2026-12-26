@@ -1,8 +1,8 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { DEFAULT_HOME } from "../lib/config";
-import type { HssStatus, HssZone } from "../lib/telemetry";
+import { apiFetch, DEFAULT_HOME } from "../lib/config";
+import type { HssStatus, HssZone, MapPoint } from "../lib/telemetry";
 
 type Props = {
   zones: HssZone[];
@@ -10,6 +10,12 @@ type Props = {
   onChangeZones: (next: HssZone[]) => void;
   armingHssMode: boolean;
   onToggleHssMode: () => void;
+  fencePolygon: MapPoint[];
+  onChangeFencePolygon: (next: MapPoint[]) => void;
+  armingFenceMode: boolean;
+  onToggleFenceMode: () => void;
+  backendReachable: boolean;
+  liveReady: boolean;
 };
 
 function parseHssJson(raw: unknown): HssZone[] {
@@ -108,6 +114,12 @@ export default function GeofencePanel({
   onChangeZones,
   armingHssMode,
   onToggleHssMode,
+  fencePolygon,
+  onChangeFencePolygon,
+  armingFenceMode,
+  onToggleFenceMode,
+  backendReachable,
+  liveReady,
 }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState("HSS Bölgesi");
@@ -118,6 +130,55 @@ export default function GeofencePanel({
     tone: "ok" | "err";
     text: string;
   } | null>(null);
+  const [fenceBusy, setFenceBusy] = useState(false);
+  const [fenceFeedback, setFenceFeedback] = useState<{
+    tone: "ok" | "err";
+    text: string;
+  } | null>(null);
+
+  async function handleUploadFence() {
+    if (fencePolygon.length < 3 && zones.length === 0) {
+      setFenceFeedback({
+        tone: "err",
+        text: "En az 3 köşeli poligon veya 1 HSS bölgesi tanımlayın.",
+      });
+      return;
+    }
+    setFenceBusy(true);
+    setFenceFeedback(null);
+    try {
+      const res = await apiFetch("/fence", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          polygon: fencePolygon,
+          exclusions: zones.map(({ lat_deg, lon_deg, radius_m }) => ({
+            lat_deg,
+            lon_deg,
+            radius_m,
+          })),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(
+          typeof data?.detail === "string" ? data.detail : `HTTP ${res.status}`
+        );
+      }
+      setFenceFeedback({
+        tone: "ok",
+        text: `${data?.count ?? fencePolygon.length + zones.length} fence öğesi otopilota yüklendi.`,
+      });
+    } catch (err) {
+      setFenceFeedback({
+        tone: "err",
+        text:
+          err instanceof Error ? err.message : "Fence yüklenemedi.",
+      });
+    } finally {
+      setFenceBusy(false);
+    }
+  }
 
   function addManual() {
     const latNum = Number(lat);
@@ -201,6 +262,78 @@ export default function GeofencePanel({
 
   return (
     <div className="space-y-3">
+      <div className="rounded-xl border border-cyan-500/30 bg-[#11161f] p-3">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold uppercase tracking-wider text-cyan-200">
+            Dış Uçuş Alanı (Poligon Fence)
+          </span>
+          <span className="font-mono text-[10.5px] text-slate-400 tabular-nums">
+            {fencePolygon.length} köşe
+          </span>
+        </div>
+        <div className="grid grid-cols-3 gap-1.5">
+          <button
+            type="button"
+            onClick={onToggleFenceMode}
+            className={`rounded-md py-1.5 text-[11px] font-semibold transition-colors ${
+              armingFenceMode
+                ? "bg-cyan-600 text-white"
+                : "border border-slate-700 bg-[#0b1017] text-slate-300 hover:text-white"
+            }`}
+          >
+            {armingFenceMode ? "Çiziliyor…" : "Haritadan Çiz"}
+          </button>
+          <button
+            type="button"
+            disabled={fencePolygon.length === 0}
+            onClick={() => onChangeFencePolygon(fencePolygon.slice(0, -1))}
+            className="rounded-md border border-slate-700 bg-[#0b1017] py-1.5 text-[11px] text-slate-300 hover:text-white disabled:opacity-40"
+          >
+            Geri Al
+          </button>
+          <button
+            type="button"
+            disabled={fencePolygon.length === 0}
+            onClick={() => {
+              onChangeFencePolygon([]);
+              setFenceFeedback(null);
+            }}
+            className="rounded-md border border-slate-700 bg-[#0b1017] py-1.5 text-[11px] text-slate-400 hover:bg-red-500/15 hover:text-red-300 disabled:opacity-40"
+          >
+            Temizle
+          </button>
+        </div>
+        <button
+          type="button"
+          disabled={
+            fenceBusy ||
+            !backendReachable ||
+            !liveReady ||
+            (fencePolygon.length < 3 && zones.length === 0)
+          }
+          onClick={() => void handleUploadFence()}
+          className="mt-2 w-full rounded-lg bg-cyan-600 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {fenceBusy ? "Yükleniyor…" : "Otopilota Fence Yükle"}
+        </button>
+        <p className="mt-1.5 text-[10.5px] text-slate-400">
+          {fencePolygon.length < 3
+            ? "Poligon fence için haritada en az 3 köşe işaretleyin."
+            : "Tanımlı dış sınır + HSS çemberleri MAV_MISSION_TYPE_FENCE olarak yüklenir."}
+        </p>
+        {fenceFeedback && (
+          <p
+            className={`mt-2 rounded-md px-2.5 py-1.5 text-[11px] ${
+              fenceFeedback.tone === "ok"
+                ? "bg-emerald-500/15 text-emerald-300"
+                : "bg-red-500/15 text-red-300"
+            }`}
+          >
+            {fenceFeedback.text}
+          </p>
+        )}
+      </div>
+
       <div className="rounded-xl border border-slate-700/50 bg-[#11161f] p-3">
         <div className="mb-2 flex items-center justify-between gap-2">
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">
